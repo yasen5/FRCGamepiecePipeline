@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from frc_sim.camera import camera_pose, projection
-from frc_sim.model import Calibration, Extrinsics, Intrinsics, Scene, load_scene, scene_json, Piece
+from simulation_renderer.camera import camera_pose, projection
+from simulation_renderer.model import Calibration, Extrinsics, Intrinsics, Scene, load_scene, scene_json, Piece
+from simulation_renderer.paths import FIELD_DIR
 
 
 def calibration() -> Calibration:
@@ -41,7 +42,7 @@ def test_pose_and_projection_pipeline() -> None:
 
 
 def test_scene_roundtrip_and_invalid_calibration(tmp_path: Path) -> None:
-    state = Scene(calibration=calibration(), pieces=[Piece(name='cone', path='assets/field/model_0.glb')])
+    state = Scene(calibration=calibration(), pieces=[Piece(name='cone', path=str(FIELD_DIR / 'model_0.glb'))])
     destination = tmp_path / 'scene.json'
     destination.write_text(scene_json(state, destination))
     loaded = load_scene(destination)

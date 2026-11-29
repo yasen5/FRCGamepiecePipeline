@@ -13,7 +13,8 @@ from PIL import Image
 
 from .camera import CAMERA_FAR, CAMERA_NEAR, camera_pose, inspection_pose, piece_transform, projection
 from .field import FieldConfig
-from .model import GamepiecePlacement, Scene, Vec3, scene_json, stock_gamepiece_paths
+from .model import GamepiecePlacement, Scene, SurfaceMaterial, Vec3, scene_json, stock_gamepiece_paths
+from .paths import RUNTIME_DIR
 
 
 class Renderer:
@@ -32,7 +33,8 @@ class Renderer:
     def rebuild(self, state: Scene) -> None:
         root = Path(state.field_dir)
         stock_gamepieces = stock_gamepiece_paths(state.field_dir)
-        matte_pieces = [piece.gamepiece is not None or Path(piece.path).resolve() in stock_gamepieces
+        matte_pieces = [piece.material is None and (piece.gamepiece is not None
+                                                    or Path(piece.path).resolve() in stock_gamepieces)
                         for piece in state.pieces]
         static = state.model_copy(deep=True)
         for piece, matte in zip(static.pieces, matte_pieces):
@@ -53,7 +55,7 @@ class Renderer:
         field_pose = config.world_transform()
         # Remove staged objects by GLB node name while preserving scene hierarchy/materials.
         import hashlib
-        cache = Path('runtime') / ('field-' + hashlib.sha256(
+        cache = RUNTIME_DIR / ('field-' + hashlib.sha256(
             (root / 'model.glb').read_bytes() + (root / 'config.json').read_bytes()
             + b'matte-carpet-and-gamepieces-v2').hexdigest()[:16] + '.glb')
         if not cache.exists():
@@ -84,7 +86,8 @@ class Renderer:
         for piece, matte in zip(state.pieces, matte_pieces):
             path = Path(piece.path)
             self.add_mesh(path, piece_transform(piece.position, piece.rotation, piece.import_rotation), piece.scale,
-                          piece.color if path.suffix.lower() == '.stl' else None, matte=matte)
+                          piece.color if path.suffix.lower() == '.stl' else None, matte=matte,
+                          surface=piece.material)
         self.scene.set_ambient_light(state.ambient)
         for light in state.lights:
             if light.kind != 'point' and np.linalg.norm(light.direction) < 1e-8:
@@ -109,7 +112,8 @@ class Renderer:
         self.signature = signature
 
     def add_mesh(self, path: Path, pose: NDArray[np.float64], scale: float,
-                 color: tuple[float, float, float] | None, *, matte: bool = False) -> None:
+                 color: tuple[float, float, float] | None, *, matte: bool = False,
+                 surface: SurfaceMaterial | None = None) -> None:
         if path.suffix.lower() not in {'.glb', '.stl'} or not path.is_file():
             raise ValueError(f'Expected an existing GLB/STL: {path}')
         builder = self.scene.create_actor_builder()
@@ -119,7 +123,9 @@ class Renderer:
             material.base_color = [*color, 1]
         builder.add_visual_from_file(str(path), scale=[scale]*3, material=material)
         actor = builder.build_kinematic()
-        if matte:
+        if matte and surface is None:
+            surface = SurfaceMaterial(base_color=(1, 1, 1, 1))
+        if surface is not None:
             from sapien.render import RenderBodyComponent
 
             for component in actor.components:
@@ -130,9 +136,13 @@ class Renderer:
                             # SAPIEN accepts None to clear textures despite the stub annotations.
                             part_material.metallic_texture = None  # pyright: ignore[reportAttributeAccessIssue]
                             part_material.roughness_texture = None  # pyright: ignore[reportAttributeAccessIssue]
-                            part_material.metallic = 0.0
-                            part_material.roughness = 1.0
-                            part_material.specular = 0.0
+                            # The matte finish keeps the asset's own color.
+                            if not matte:
+                                part_material.base_color = list(surface.base_color)
+                                part_material.base_color_texture = None  # pyright: ignore[reportAttributeAccessIssue]
+                            part_material.metallic = surface.metallic
+                            part_material.roughness = surface.roughness
+                            part_material.specular = surface.specular
         actor.set_pose(self.api.Pose(pose))
         self.actors.append(actor)
 

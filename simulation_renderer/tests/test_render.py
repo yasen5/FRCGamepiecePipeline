@@ -5,8 +5,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from frc_sim.model import Piece, Scene, default_cone, load_scene
-from frc_sim.renderer import RenderService
+from simulation_renderer.model import Piece, Scene, default_cone, load_scene
+from simulation_renderer.paths import FIELD_DIR
+from simulation_renderer.renderer import RenderService
 from tests.test_camera import calibration
 
 
@@ -14,7 +15,7 @@ from tests.test_camera import calibration
 def test_full_pipeline(tmp_path: Path) -> None:
     state = Scene(calibration=calibration(), pieces=[
         default_cone(),
-        Piece(name='cube', path='assets/field/model_1.glb', position=(4, 4.5, 0), import_rotation=(90, 0, 0))])
+        Piece(name='cube', path=str(FIELD_DIR / 'model_1.glb'), position=(4, 4.5, 0), import_rotation=(90, 0, 0))])
     service = RenderService()
     try:
         # Exercise both explicit shader packs and switching between them.

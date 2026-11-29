@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+from os.path import relpath
 from pathlib import Path
 import urllib.request
 import zipfile
+
+from .paths import FIELD_DIR
 
 URL = 'https://github.com/Mechanical-Advantage/AdvantageScopeAssets/releases/download/archive-v1/Field3d_2023FRCFieldV5.zip'
 SHA256 = 'ffd6141541d280380b9749065b197edbcd920fe1f2b1f2853adb8df9aa4015f9'
@@ -25,8 +28,8 @@ def fetch_field() -> Path:
         with urllib.request.urlopen('https://raw.githubusercontent.com/Mechanical-Advantage/AdvantageScopeAssets/main/LICENSE') as response:
             (destination / 'LICENSE').write_bytes(response.read())
         (destination / 'SOURCE.txt').write_text(f'{URL}\nsha256: {SHA256}\n')
-    link = Path('assets/field')
+    link = FIELD_DIR
     link.parent.mkdir(exist_ok=True)
     if not link.exists():
         link.symlink_to(destination, target_is_directory=True)
-    return link
+    return Path(relpath(link))

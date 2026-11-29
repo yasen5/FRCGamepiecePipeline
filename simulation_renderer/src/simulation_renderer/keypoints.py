@@ -8,18 +8,21 @@ from pydantic import Field
 
 from .camera import ImageProjector, Matrix, camera_pose, piece_transform
 from .interaction import vertices
-from .model import Keypoint, Record, Scene, Vec3, stock_gamepiece_paths
+from .model import Keypoint, PieceKind, Record, Scene, Vec3, stock_gamepiece_paths
 
-PieceKind = Literal['cone', 'cube']
 Landmarks = Annotated[list[Keypoint], Field(min_length=1)]
 
 
 class LayoutKeypoints(Record):
     cone: Landmarks | None = None
     cube: Landmarks | None = None
+    coral: Landmarks | None = None
+
+    def defined(self, kind: PieceKind) -> list[Keypoint] | None:
+        return self.cone if kind == 'cone' else self.cube if kind == 'cube' else self.coral
 
     def for_kind(self, kind: PieceKind) -> list[Keypoint]:
-        points = self.cone if kind == 'cone' else self.cube
+        points = self.defined(kind)
         if points is None:
             raise ValueError(f'Missing keypoint definitions for {kind}')
         return points
@@ -53,7 +56,7 @@ def mesh_center(points: Matrix) -> Vec3:
     return float(x), float(y), float(z)
 
 
-def world_points(points: list[Vec3], position: Vec3, rotation: Vec3,
+def world_points(points: list[Vec3] | Matrix, position: Vec3, rotation: Vec3,
                  import_rotation: Vec3, scale: float = 1.) -> Matrix:
     pose = piece_transform(position, rotation, import_rotation)
     local = np.asarray(points, dtype=np.float64).reshape(-1, 3)

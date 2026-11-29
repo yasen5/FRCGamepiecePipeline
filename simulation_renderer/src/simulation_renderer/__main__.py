@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+from os.path import relpath
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .model import Scene, load_scene
+from .paths import RUNTIME_DIR
 
 if TYPE_CHECKING:
     from .keypoints import LayoutKeypoints
@@ -25,9 +27,9 @@ def _layout_keypoints(named: bool, path: Path | None) -> LayoutKeypoints | None:
 
 
 def _runtime() -> Path:
-    runtime = Path('runtime')
+    runtime = RUNTIME_DIR
     if not runtime.exists():
-        target = Path('/mnt/ssd2/tmp_outputs') / f'frc-sim-{uuid4().hex}'
+        target = Path('/mnt/ssd2/tmp_outputs') / f'simulation-renderer-{uuid4().hex}'
         target.mkdir(parents=True)
         try:
             runtime.symlink_to(target, target_is_directory=True)
@@ -35,7 +37,7 @@ def _runtime() -> Path:
             target.rmdir()
             if not runtime.is_dir():
                 raise
-    return runtime
+    return Path(relpath(runtime))
 
 
 def main() -> None:
@@ -48,7 +50,7 @@ def main() -> None:
     view.add_argument('--port', type=int, default=8080)
     render = commands.add_parser('render', help='Render one scene')
     render.add_argument('--scene', type=Path)
-    render.add_argument('--output', type=Path, default=Path('runtime/render.png'))
+    render.add_argument('--output', type=Path, default=Path(relpath(RUNTIME_DIR / 'render.png')))
     render.add_argument('--keypoints', action='store_true', help='Use gamepiece landmarks from the scene JSON')
     generate = commands.add_parser('generate-layouts', help='Generate one JSON layout per batch')
     generate.add_argument('--batch-size', type=int, required=True, help='Robot poses per layout')
@@ -62,10 +64,16 @@ def main() -> None:
                           help='Minimum gamepieces with a visible majority of points in every left-camera view')
     generate.add_argument('--max-distance', type=float, metavar='METERS',
                           help='Maximum XY distance from the left camera to a counted gamepiece center')
+    generate.add_argument('--kinds', default='cone,cube',
+                          help='Comma-separated gamepiece kinds to sample with equal probability (cone, cube, coral)')
     generate.add_argument('--output', type=Path, help='New output directory (default: fresh directory under runtime)')
+    generate.add_argument('--name', default='batch', help='Filename prefix for numbered layout JSON files')
     batch_render = commands.add_parser('render-layouts', help='Render all robot poses in generated layouts')
     batch_render.add_argument('--layouts', type=Path, required=True)
     batch_render.add_argument('--output', type=Path, required=True)
+    batch_render.add_argument('--name', default='frame', help='Filename prefix for rendered images and their labels')
+    batch_render.add_argument('--dataset-name', default='dataset', help='Filename stem for the dataset YAML')
+    batch_render.add_argument('--manifest-name', default='keypoints', help='Filename stem for the keypoint JSON manifest')
     for command in (generate, batch_render):
         command.add_argument('--keypoints', action='store_true', help='Use named landmarks instead of mesh centers')
         command.add_argument('--keypoints-file', type=Path, help='JSON with cone and cube landmark definitions')
@@ -76,16 +84,21 @@ def main() -> None:
         return
     if args.command == 'generate-layouts':
         from .layouts import LayoutOptions, generate_layouts, load_geometry
+        from .model import PIECE_KINDS, PieceKind
 
         try:
             keypoints = _layout_keypoints(args.keypoints, args.keypoints_file)
-            options = LayoutOptions(batch_size=args.batch_size, num_batches=args.num_batches,
+            requested: list[str] = [kind.strip() for kind in args.kinds.split(',') if kind.strip()]
+            kinds: tuple[PieceKind, ...] = tuple(kind for kind in PIECE_KINDS if kind in requested)
+            if unknown := set(requested) - set(kinds):
+                raise ValueError(f'Unknown gamepiece kinds: {", ".join(sorted(unknown))}')
+            options = LayoutOptions(kinds=kinds, batch_size=args.batch_size, num_batches=args.num_batches,
                                     piece_count_mean=args.piece_count_mean, piece_count_std=args.piece_count_std,
                                     robot_length=args.robot_length, robot_width=args.robot_width, seed=args.seed,
                                     min_visible=args.min_visible, max_distance=args.max_distance)
             runtime = _runtime()
             destination = args.output or runtime / f'gamepiece-layouts-{uuid4().hex}'
-            print(generate_layouts(options, load_geometry(runtime), destination, keypoints))
+            print(generate_layouts(options, load_geometry(runtime), destination, keypoints, name=args.name))
         except (OSError, ValueError) as error:
             generate.error(str(error))
         return
@@ -94,7 +107,8 @@ def main() -> None:
         from .batch_render import render_layouts
         try:
             keypoints = _layout_keypoints(args.keypoints, args.keypoints_file)
-            print(render_layouts(args.layouts, args.output, keypoints))
+            print(render_layouts(args.layouts, args.output, keypoints, name=args.name,
+                                 dataset_name=args.dataset_name, manifest_name=args.manifest_name))
         except (OSError, ValueError, RuntimeError) as error:
             batch_render.error(str(error))
         return

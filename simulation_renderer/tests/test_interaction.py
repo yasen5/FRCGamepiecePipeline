@@ -2,15 +2,16 @@
 from pathlib import Path
 import numpy as np
 import pytest
-from frc_sim.camera import transform
-from frc_sim.interaction import place, vertices
-from frc_sim.model import Scene, Piece, GamepiecePlacement, default_cone, load_scene, scene_json
+from simulation_renderer.camera import transform
+from simulation_renderer.interaction import place, vertices
+from simulation_renderer.model import Scene, Piece, GamepiecePlacement, default_cone, default_coral, load_scene, scene_json
+from simulation_renderer.paths import FIELD_DIR
 
 
-@pytest.mark.parametrize('asset', ['cone', 'cube'])
+@pytest.mark.parametrize('asset', ['cone', 'cube', 'coral'])
 def test_placement_document_pipeline(tmp_path: Path, asset: str) -> None:
-    piece = default_cone() if asset == 'cone' else Piece(name='Cube',
-        path='assets/field/model_1.glb', import_rotation=(90, 0, 0), gamepiece=GamepiecePlacement())
+    piece = default_cone() if asset == 'cone' else default_coral() if asset == 'coral' else Piece(name='Cube',
+        path=str(FIELD_DIR / 'model_1.glb'), import_rotation=(90, 0, 0), gamepiece=GamepiecePlacement())
     assert piece.gamepiece is not None
     for scale in (.5, 1.5):
         piece.scale = scale
@@ -29,3 +30,4 @@ def test_placement_document_pipeline(tmp_path: Path, asset: str) -> None:
                 assert restored.gamepiece == piece.gamepiece
                 assert restored.position == piece.position
                 assert restored.rotation == piece.rotation
+                assert restored.material == piece.material

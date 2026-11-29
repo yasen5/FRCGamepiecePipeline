@@ -1,6 +1,6 @@
 .venv
-runtime
-assets/field
+/runtime
+/simulation_renderer/assets/field
 __pycache__/
 .pytest_cache/
 *.egg-info/

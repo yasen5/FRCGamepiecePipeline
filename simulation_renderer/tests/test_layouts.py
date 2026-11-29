@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 import trimesh
 
-from frc_sim.camera import camera_pose
-from frc_sim.keypoints import LayoutKeypoints, world_points
-from frc_sim.layouts import CUBE_IMPORT_ROTATION, LayoutBatch, LayoutOptions, generate_layouts, layout_visibility, load_geometry
-from frc_sim.model import Keypoint, Scene, default_cone
+from simulation_renderer.camera import camera_pose
+from simulation_renderer.keypoints import LayoutKeypoints, world_points
+from simulation_renderer.layouts import LayoutBatch, LayoutOptions, generate_layouts, layout_visibility, load_geometry
+from simulation_renderer.model import Keypoint, Scene, stock_piece
 
 
 def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,7 +40,9 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     cache = tmp_path / 'cache'
     geometry = load_geometry(cache, field_dir, cone_path)
     assert np.asarray(geometry.obstacles) == pytest.approx(np.array([[2.81, 2.81, 4.81, 4.81]]))
-    assert [footprint.height_m for footprint in geometry.cone_footprints] == pytest.approx([.05, .1])
+    assert [footprint.height_m for footprint in geometry.piece('cone').footprints] == pytest.approx([.05, .1])
+    coral = geometry.piece('coral')
+    assert [footprint.height_m for footprint in coral.footprints] == pytest.approx([0, .05715], abs=1e-4)
 
     def unexpected_mesh_load(*args: object, **kwargs: object) -> None:
         pytest.fail('Warm geometry loading opened a mesh')
@@ -50,21 +52,22 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert warm == geometry
     options = LayoutOptions(batch_size=40, num_batches=4, robot_length=1., robot_width=.6, seed=73)
     first = generate_layouts(options, geometry, tmp_path / 'first')
-    second = generate_layouts(options, warm, tmp_path / 'second')
+    second = generate_layouts(options, warm, tmp_path / 'second', name='practice')
     batches = sorted(first.glob('*.json'))
     assert len(batches) == 4
+    assert sorted(path.name for path in second.glob('*.json')) == [f'practice-{index:06d}.json' for index in range(1, 5)]
     counts: set[int] = set()
     variants: set[tuple[str, float]] = set()
     obstacle = np.array([[2.81, 2.81], [4.81, 2.81], [4.81, 4.81], [2.81, 4.81]], dtype=np.float32)
     for document in batches:
-        assert document.read_bytes() == (second / document.name).read_bytes()
+        assert document.read_bytes() == (second / document.name.replace('batch-', 'practice-', 1)).read_bytes()
         batch = LayoutBatch.model_validate_json(document.read_bytes())
         assert len(set(batch.robot_poses)) == 40
         counts.add(len(batch.gamepieces))
         circles: list[tuple[float, float, float]] = []
         for piece in batch.gamepieces:
             x, y, z = piece.position
-            footprints = geometry.cone_footprints if piece.kind == 'cone' else geometry.cube_footprints
+            footprints = geometry.piece(piece.kind).footprints
             pitch = piece.rotation[1]
             assert pitch in (0, 90)
             variants.add((piece.kind, pitch))
@@ -106,15 +109,20 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         batch = LayoutBatch.model_validate_json(document.read_bytes())
         visibility = layout_visibility(warm, batch.gamepieces, landmarks, max_distance=max_distance)
         assert all(visibility.meets_minimum(pose, 2) for pose in batch.robot_poses)
-        centers = [
-            world_points([warm.cone_center], piece.position, piece.rotation, default_cone().import_rotation)[0]
-            if piece.kind == 'cone'
-            else world_points([warm.cube_center], piece.position, piece.rotation, CUBE_IMPORT_ROTATION)[0]
-            for piece in batch.gamepieces
-        ]
+        centers = [world_points([warm.piece(piece.kind).center], piece.position, piece.rotation,
+                                stock_piece(piece.kind).import_rotation)[0]
+                   for piece in batch.gamepieces]
         for pose in batch.robot_poses:
             x, y = camera_pose(Scene(robot_xy_heading=pose))[:2, 3]
             assert sum(hypot(center[0] - x, center[1] - y) <= max_distance for center in centers) >= 2
+
+    coral_dir = generate_layouts(LayoutOptions(3, num_batches=3, seed=73, kinds=('coral',)),
+                                 geometry, tmp_path / 'coral')
+    coral_pieces = [piece for document in coral_dir.glob('*.json')
+                    for piece in LayoutBatch.model_validate_json(document.read_bytes()).gamepieces]
+    assert {(piece.kind, piece.rotation[1]) for piece in coral_pieces} == {('coral', 0), ('coral', 90)}
+    with pytest.raises(ValueError, match='nonempty subset'):
+        LayoutOptions(1, kinds=())
 
     empty_dir = generate_layouts(LayoutOptions(1, piece_count_mean=0, piece_count_std=0, seed=73),
                                  geometry, tmp_path / 'empty')
@@ -126,9 +134,9 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_left_camera_visibility() -> None:
-    from frc_sim.camera import robot_camera_pose
-    from frc_sim.model import Vec3, default_calibration
-    from frc_sim.visibility import LeftCameraVisibility, SightTarget
+    from simulation_renderer.camera import robot_camera_pose
+    from simulation_renderer.model import Vec3, default_calibration
+    from simulation_renderer.visibility import LeftCameraVisibility, SightTarget
 
     pose: Vec3 = (2, 3, 20)
     camera = robot_camera_pose(pose, default_calibration())

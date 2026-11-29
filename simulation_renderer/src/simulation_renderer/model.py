@@ -6,7 +6,15 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
 
+from .paths import CONE_PATH, CORAL_PATH, FIELD_DIR, resolve_scene_asset
+
 Vec3 = tuple[float, float, float]
+PieceKind = Literal['cone', 'cube', 'coral']
+PIECE_KINDS: tuple[PieceKind, ...] = ('cone', 'cube', 'coral')
+CUBE_IMPORT_ROTATION: Vec3 = (90, 0, 0)
+# Stands the pipe on its end: GLB +X (the pipe axis) maps to field +Z.
+CORAL_IMPORT_ROTATION: Vec3 = (0, -90, 0)
+UnitFloat = Annotated[float, Field(ge=0, le=1)]
 
 
 class Record(BaseModel):
@@ -57,6 +65,19 @@ class Keypoint(Record):
     position: Vec3
 
 
+class SurfaceMaterial(Record):
+    """PBR override for every mesh part. Linear RGBA and factors in [0, 1]."""
+    base_color: tuple[UnitFloat, UnitFloat, UnitFloat, UnitFloat]
+    metallic: UnitFloat = 0
+    roughness: UnitFloat = 1
+    specular: UnitFloat = 0
+
+
+def pvc_material() -> SurfaceMaterial:
+    """Slightly glossy white PVC."""
+    return SurfaceMaterial(base_color=(.92, .92, .9, 1), roughness=.35, specular=.5)
+
+
 class Piece(Record):
     gamepiece: GamepiecePlacement | None = None
     name: str
@@ -67,21 +88,39 @@ class Piece(Record):
     scale: PositiveFloat = 1
     color: Vec3 = (0.8, 0.65, 0.1)
     keypoints: list[Keypoint] = Field(default_factory=list)
-
-
-DEFAULT_CONE_PATH = "2023ChargedUpConeChopped.glb"
+    # None keeps the asset's materials, or the matte finish for tagged gamepieces.
+    material: SurfaceMaterial | None = None
 
 
 def stock_gamepiece_paths(field_dir: str) -> set[Path]:
     root = Path(field_dir)
-    return {Path(DEFAULT_CONE_PATH).resolve(), (root / 'model_0.glb').resolve(),
+    return {CONE_PATH.resolve(), CORAL_PATH.resolve(), (root / 'model_0.glb').resolve(),
             (root / 'model_1.glb').resolve()}
 
 
 def default_cone() -> Piece:
     """User cone: meters, tip along -Z, base underside at source Z=+0.0127."""
-    return Piece(name="Chopped cone", path=DEFAULT_CONE_PATH,
+    return Piece(name="Chopped cone", path=str(CONE_PATH),
                  position=(4, 4, 0.0127), import_rotation=(180, 0, 0), gamepiece=GamepiecePlacement())
+
+
+def default_cube(field_dir: str = str(FIELD_DIR)) -> Piece:
+    return Piece(name='Cube', path=str(Path(field_dir) / 'model_1.glb'),
+                 import_rotation=CUBE_IMPORT_ROTATION, gamepiece=GamepiecePlacement())
+
+
+def default_coral() -> Piece:
+    """Coral pipe standing on its end, with its PVC sheen kept instead of the matte gamepiece finish."""
+    return Piece(name='Coral', path=str(CORAL_PATH), position=(4, 4, 0),
+                 import_rotation=CORAL_IMPORT_ROTATION, gamepiece=GamepiecePlacement(), material=pvc_material())
+
+
+def stock_piece(kind: PieceKind, field_dir: str = str(FIELD_DIR)) -> Piece:
+    if kind == 'cone':
+        return default_cone()
+    if kind == 'cube':
+        return default_cube(field_dir)
+    return default_coral()
 
 
 class Light(Record):
@@ -120,7 +159,7 @@ def indoor_lights() -> list[Light]:
 
 class Scene(Record):
     version: Literal[1] = 1
-    field_dir: str = "assets/field"
+    field_dir: str = str(FIELD_DIR)
     calibration: Calibration | None = Field(default_factory=default_calibration)
     robot_xy_heading: Vec3 = (2, 4, 0)
     pieces: list[Piece] = Field(default_factory=lambda: [default_cone()])
@@ -139,9 +178,9 @@ def load_scene(path: Path) -> Scene:
     scene = Scene.model_validate_json(path.read_text())
     if scene.calibration is None:
         scene.calibration = default_calibration()
-    scene.field_dir = str((path.parent / scene.field_dir).resolve())
+    scene.field_dir = str(resolve_scene_asset(path, scene.field_dir))
     for piece in scene.pieces:
-        piece.path = str((path.parent / piece.path).resolve())
+        piece.path = str(resolve_scene_asset(path, piece.path))
     return scene
 
 

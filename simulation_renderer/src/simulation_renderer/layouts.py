@@ -13,14 +13,16 @@ from pydantic import Field, PositiveFloat, ValidationError
 
 from .camera import transform
 from .field import FieldConfig
-from .keypoints import LayoutKeypoints, PieceKind, mesh_center, world_points
-from .model import DEFAULT_CONE_PATH, Record, Vec3, default_cone
+from .keypoints import LayoutKeypoints, mesh_center, world_points
+from .model import CUBE_IMPORT_ROTATION, PIECE_KINDS, PieceKind, Record, Vec3, stock_piece
+from .paths import CONE_PATH, CORAL_PATH, FIELD_DIR, output_name
 from .visibility import Bounds3D, LeftCameraVisibility, SightTarget
 
 BoundsXY = tuple[float, float, float, float]
 MAX_ATTEMPTS = 1000
 MAX_LAYOUT_ATTEMPTS = 20
-CUBE_IMPORT_ROTATION: Vec3 = (90, 0, 0)
+__all__ = ['CUBE_IMPORT_ROTATION', 'LayoutBatch', 'LayoutGeometry', 'LayoutOptions', 'GamepiecePose',
+           'generate_layouts', 'layout_visibility', 'load_geometry']
 
 
 class GamepiecePose(Record):
@@ -41,14 +43,20 @@ class PieceFootprint(Record):
     bounds: Bounds3D
 
 
+class PieceGeometry(Record):
+    """Upright (pitch 0) and fallen (pitch 90) footprints, and the mesh-local bounding-box center."""
+    footprints: tuple[PieceFootprint, PieceFootprint]
+    center: Vec3
+
+
 class LayoutGeometry(Record):
     field_size_m: tuple[PositiveFloat, PositiveFloat]
     obstacles: list[BoundsXY]
     occluders: list[Bounds3D]
-    cone_footprints: tuple[PieceFootprint, PieceFootprint]
-    cube_footprints: tuple[PieceFootprint, PieceFootprint]
-    cone_center: Vec3
-    cube_center: Vec3
+    pieces: dict[PieceKind, PieceGeometry]
+
+    def piece(self, kind: PieceKind) -> PieceGeometry:
+        return self.pieces[kind]
 
 
 @dataclass(frozen=True)
@@ -62,8 +70,11 @@ class LayoutOptions:
     seed: int | None = None
     min_visible: int = 0
     max_distance: float | None = None
+    kinds: tuple[PieceKind, ...] = ('cone', 'cube')
 
     def __post_init__(self) -> None:
+        if not self.kinds or any(kind not in PIECE_KINDS for kind in self.kinds):
+            raise ValueError(f'Gamepiece kinds must be a nonempty subset of {", ".join(PIECE_KINDS)}')
         if self.min_visible < 0:
             raise ValueError('Minimum visible gamepieces must be nonnegative')
         if self.max_distance is not None and (not isfinite(self.max_distance) or self.max_distance < 0):
@@ -80,7 +91,7 @@ class LayoutOptions:
             raise ValueError('The fixed gamepiece count is smaller than the minimum visibility requirement')
 
 
-def _preprocess(config_path: Path, field_path: Path, cone_path: Path, cube_path: Path) -> LayoutGeometry:
+def _preprocess(config_path: Path, field_path: Path, meshes: dict[PieceKind, Path]) -> LayoutGeometry:
     import trimesh
 
     from .interaction import vertices
@@ -122,28 +133,28 @@ def _preprocess(config_path: Path, field_path: Path, cone_path: Path, cube_path:
                                           bounds=(_vec3(rotated.min(axis=0)), _vec3(rotated.max(axis=0)))))
         return results[0], results[1]
 
-    cone = vertices(str(cone_path), cone_path.stat().st_mtime_ns)
-    cube = vertices(str(cube_path), cube_path.stat().st_mtime_ns)
-    return LayoutGeometry(field_size_m=(width, height), obstacles=obstacles, occluders=occluders,
-                          cone_footprints=footprints(cone, default_cone().import_rotation),
-                          cube_footprints=footprints(cube, CUBE_IMPORT_ROTATION),
-                          cone_center=mesh_center(cone), cube_center=mesh_center(cube))
+    pieces: dict[PieceKind, PieceGeometry] = {}
+    for kind, path in meshes.items():
+        points = vertices(str(path), path.stat().st_mtime_ns)
+        pieces[kind] = PieceGeometry(footprints=footprints(points, stock_piece(kind).import_rotation),
+                                     center=mesh_center(points))
+    return LayoutGeometry(field_size_m=(width, height), obstacles=obstacles, occluders=occluders, pieces=pieces)
 
 
-def load_geometry(cache_dir: Path, field_dir: Path = Path('assets/field'),
-                  cone_path: Path = Path(DEFAULT_CONE_PATH)) -> LayoutGeometry:
+def load_geometry(cache_dir: Path, field_dir: Path = FIELD_DIR,
+                  cone_path: Path = CONE_PATH, coral_path: Path = CORAL_PATH) -> LayoutGeometry:
     config = field_dir / 'config.json'
     field = field_dir / 'model.glb'
-    cube = field_dir / 'model_1.glb'
-    key = sha256(b'layout-geometry-v3')
-    for asset in (config, field, cone_path, cube):
+    meshes: dict[PieceKind, Path] = {'cone': cone_path, 'cube': field_dir / 'model_1.glb', 'coral': coral_path}
+    key = sha256(b'layout-geometry-v4')
+    for asset in (config, field, *meshes.values()):
         info = asset.stat()
         key.update(repr((str(asset.resolve()), info.st_size, info.st_mtime_ns, info.st_ctime_ns)).encode())
     cache = cache_dir / f'layout-geometry-{key.hexdigest()}.json'
     try:
         return LayoutGeometry.model_validate_json(cache.read_bytes())
     except (FileNotFoundError, ValidationError):
-        geometry = _preprocess(config, field, cone_path, cube)
+        geometry = _preprocess(config, field, meshes)
         cache_dir.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=cache_dir) as temporary:
             staged = Path(temporary) / cache.name
@@ -211,18 +222,17 @@ def layout_visibility(geometry: LayoutGeometry, gamepieces: list[GamepiecePose],
                       max_distance: float | None = None) -> LeftCameraVisibility:
     targets: list[SightTarget] = []
     for piece in gamepieces:
-        footprints = geometry.cone_footprints if piece.kind == 'cone' else geometry.cube_footprints
-        footprint = footprints[int(piece.rotation[1] == 90)]
+        shape = geometry.piece(piece.kind)
+        footprint = shape.footprints[int(piece.rotation[1] == 90)]
         pose = transform(piece.position, (0, 0, piece.rotation[2]))
         rotation, translation = pose[:3, :3], pose[:3, 3]
         low, high = np.asarray(footprint.bounds, dtype=np.float64)
         bounds_center = (low + high) / 2 @ rotation.T + translation
         half_extent = (high - low) / 2 @ np.abs(rotation).T
-        canonical_center = geometry.cone_center if piece.kind == 'cone' else geometry.cube_center
-        canonical_points = [canonical_center]
+        canonical_points = [shape.center]
         if keypoints is not None:
             canonical_points.extend(point.position for point in keypoints.for_kind(piece.kind))
-        correction = default_cone().import_rotation if piece.kind == 'cone' else CUBE_IMPORT_ROTATION
+        correction = stock_piece(piece.kind).import_rotation
         points = world_points(canonical_points, piece.position, piece.rotation, correction)
         bounds = (_vec3(bounds_center - half_extent), _vec3(bounds_center + half_extent))
         targets.append(SightTarget(points if keypoints is None else points[1:], bounds, _vec3(points[0])))
@@ -254,10 +264,9 @@ def _sample_arrangement(index: int, count: int, options: LayoutOptions, geometry
     gamepieces: list[GamepiecePose] = []
     circles: list[tuple[float, float, float]] = []
     for item in range(1, count + 1):
-        kind: PieceKind = rng.choice(('cone', 'cube'))
+        kind: PieceKind = rng.choice(options.kinds)
         stance = rng.randrange(2)
-        footprints = geometry.cone_footprints if kind == 'cone' else geometry.cube_footprints
-        footprint = footprints[stance]
+        footprint = geometry.piece(kind).footprints[stance]
         radius = footprint.radius_m
         yaw = rng.random() * 360
         for _ in range(MAX_ATTEMPTS):
@@ -293,10 +302,11 @@ def _sample_arrangement(index: int, count: int, options: LayoutOptions, geometry
 
 
 def generate_layouts(options: LayoutOptions, geometry: LayoutGeometry, output: Path,
-                     keypoints: LayoutKeypoints | None = None) -> Path:
+                     keypoints: LayoutKeypoints | None = None, *, name: str = 'batch') -> Path:
+    name = output_name(name)
     if keypoints is not None:
-        keypoints.for_kind('cone')
-        keypoints.for_kind('cube')
+        for kind in options.kinds:
+            keypoints.for_kind(kind)
     if output.exists() or output.is_symlink():
         raise FileExistsError(f'Output directory already exists: {output}')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -306,6 +316,6 @@ def generate_layouts(options: LayoutOptions, geometry: LayoutGeometry, output: P
         staging = Path(temporary)
         for index in range(1, options.num_batches + 1):
             batch = _sample_batch(index, options, geometry, field, rng, keypoints)
-            (staging / f'batch-{index:06d}.json').write_text(batch.model_dump_json(indent=2) + '\n')
+            (staging / f'{name}-{index:06d}.json').write_text(batch.model_dump_json(indent=2) + '\n')
         staging.rename(output)
     return output

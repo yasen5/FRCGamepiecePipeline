@@ -49,6 +49,13 @@ class ImageProjector:
         self.zero = np.zeros(3, dtype=np.float64)
 
     def project(self, points: Matrix, pose: Matrix) -> tuple[NDArray[np.intp], Matrix]:
+        indices, pixels = self.project_unbounded(points, pose)
+        x, y = pixels.T
+        inside = (x >= 0) & (x < self.width) & (y >= 0) & (y < self.height)
+        return indices[inside], pixels[inside]
+
+    def project_unbounded(self, points: Matrix, pose: Matrix) -> tuple[NDArray[np.intp], Matrix]:
+        """Project points within camera depth limits, including pixels outside the image."""
         forward, left, up = ((points - pose[:3, 3]) @ pose[:3, :3]).T
         indices = np.flatnonzero((forward > CAMERA_NEAR) & (forward < CAMERA_FAR))
         if not indices.size:
@@ -56,9 +63,7 @@ class ImageProjector:
         optical = np.column_stack((-left[indices], -up[indices], forward[indices]))
         pixels, _ = cv2.projectPoints(optical, self.zero, self.zero, self.intrinsics, self.distortion)
         pixels = np.asarray(pixels, dtype=np.float64).reshape(-1, 2)
-        x, y = pixels.T
-        inside = (x >= 0) & (x < self.width) & (y >= 0) & (y < self.height)
-        return indices[inside], pixels[inside]
+        return indices, pixels
 
 
 def camera_pose(scene: Scene) -> Matrix:

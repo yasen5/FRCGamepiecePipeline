@@ -6,13 +6,15 @@ import base64
 import io
 import time
 import math
+from os.path import relpath
 from pathlib import Path
 from uuid import uuid4
 
 from nicegui import events, ui
 from PIL import Image
 
-from .model import Calibration, Light, Piece, Scene, GamepiecePlacement, default_cone, load_scene, scene_json
+from .model import Calibration, Light, Piece, Scene, GamepiecePlacement, default_cone, default_coral, default_cube, load_scene, scene_json
+from .paths import RUNTIME_DIR, output_name
 from .renderer import RenderService
 from .interaction import place
 
@@ -69,7 +71,7 @@ def launch(state: Scene, host: str, port: int) -> None:
                     state.calibration = calibration
                     ui.notify(f'Loaded calibration: {calibration.width} × {calibration.height}')
                 elif suffix in {'.glb', '.stl'}:
-                    path = Path('runtime') / f'{uuid4().hex}-{name}'
+                    path = RUNTIME_DIR / f'{uuid4().hex}-{name}'
                     path.write_bytes(data)
                     state.pieces.append(Piece(name=name, path=str(path)))
                     selected = len(state.pieces)-1
@@ -108,11 +110,16 @@ def launch(state: Scene, host: str, port: int) -> None:
             if rendered_png is None or rendered_snapshot is None:
                 ui.notify('Render an image first', type='warning')
                 return
-            path = Path('runtime') / f'export-{uuid4().hex}.png'
+            path = RUNTIME_DIR / f'export-{uuid4().hex}.png'
+            try:
+                stem = output_name(export_name.value.strip() or path.stem)
+            except ValueError as error:
+                ui.notify(str(error), type='negative')
+                return
             path.write_bytes(rendered_png)
             path.with_suffix('.json').write_text(scene_json(rendered_snapshot, path.with_suffix('.json')))
-            ui.download.file(path)
-            ui.download.file(path.with_suffix('.json'))
+            ui.download.file(path, filename=f'{stem}.png')
+            ui.download.file(path.with_suffix('.json'), filename=f'{stem}.json')
 
         def overlay() -> str:
             content = '<rect width="1100" height="533" fill="transparent" stroke="white"/>'
@@ -157,7 +164,8 @@ def launch(state: Scene, host: str, port: int) -> None:
                     elif math.hypot(x-rx, y-ry) < .3:
                         dragging = 'robot'
                     else:
-                        piece = default_cone() if asset.value == 'Cone' else Piece(name='Cube', path=str(Path(state.field_dir)/'model_1.glb'), import_rotation=(90, 0, 0), gamepiece=GamepiecePlacement())
+                        piece = (default_cone() if asset.value == 'Cone' else default_coral() if asset.value == 'Coral'
+                                 else default_cube(state.field_dir))
                         if asset.value == 'Selected gamepiece':
                             if not state.pieces or state.pieces[selected].gamepiece is None:
                                 ui.notify('Select a tagged gamepiece first', type='warning')
@@ -195,10 +203,11 @@ def launch(state: Scene, host: str, port: int) -> None:
                     events=['mousedown', 'mousemove', 'mouseup', 'mouseleave']).classes('w-full bg-slate-800')
                 field_map.set_content(overlay())
                 pose_label = ui.label('Robot X %.2f m • Y %.2f m • heading %.1f°' % state.robot_xy_heading)
-                asset = ui.select(['Cone', 'Cube', 'Selected gamepiece'], value='Cone', label='Click-to-place asset')
+                asset = ui.select(['Cone', 'Cube', 'Coral', 'Selected gamepiece'], value='Cone', label='Click-to-place asset')
                 render_button = ui.button('Render', on_click=lambda: render_image())
                 status = ui.label('Click Render to create a ray-traced camera image')
                 image = ui.image().classes('w-full')
+                export_name = ui.input('Export filename stem')
                 ui.button('Export calibrated PNG + settings', on_click=export)
             with ui.column().classes('w-96') as editor_panel:
                 ui.upload(label='GLB / STL / combined camera JSON', on_upload=upload, auto_upload=True)
@@ -215,15 +224,16 @@ def launch(state: Scene, host: str, port: int) -> None:
                     dirty()
 
                 ui.button('Add server model', on_click=lambda: add(model_path.value))
-                def add_cone() -> None:
+                def add_stock(piece: Piece) -> None:
                     nonlocal selected
-                    state.pieces.append(default_cone())
+                    state.pieces.append(piece)
                     selected = len(state.pieces)-1
                     objects.refresh()
                     dirty()
 
                 with ui.row():
-                    ui.button('Add cone', on_click=add_cone)
+                    ui.button('Add cone', on_click=lambda: add_stock(default_cone()))
+                    ui.button('Add coral', on_click=lambda: add_stock(default_coral()))
                     ui.button('Add cube', on_click=lambda: add(str(Path(state.field_dir)/'model_1.glb'), (90, 0, 0)))
 
                 @ui.refreshable
@@ -334,7 +344,7 @@ def launch(state: Scene, host: str, port: int) -> None:
                         dirty()
                     ui.button('Add light', on_click=add_light)
                 lighting()
-                document = ui.input('Scene JSON path', value='runtime/scene.json')
+                document = ui.input('Scene JSON path', value=relpath(RUNTIME_DIR / 'scene.json'))
                 ui.button('Save scene + download', on_click=save_document)
                 ui.button('Load server scene', on_click=load_document)
 
