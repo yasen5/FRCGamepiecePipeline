@@ -80,6 +80,14 @@ JSON asset paths are relative to the JSON file. Exports embed the effective cali
 
 The pinned [AdvantageScope field archive](https://github.com/Mechanical-Advantage/AdvantageScopeAssets/releases/download/archive-v1/Field3d_2023FRCFieldV5.zip) is verified with SHA-256 `ffd6141541d280380b9749065b197edbcd920fe1f2b1f2853adb8df9aa4015f9`. Its license and source attribution accompany the local asset. Staged gamepiece nodes are omitted from the field rendering; added instances are separate.
 
+## CLI defaults
+
+Every subcommand option's default lives in `configs/default.yaml`, one section per subcommand. Flags on the command line override it. To change several defaults at once, write a YAML with the same layout containing only the keys you want to change, and pass it before the subcommand:
+
+```sh
+./.venv/bin/python -m simulation_renderer --config ../runtime/my-defaults.yaml generate-layouts --batch-size 32
+```
+
 ## Generate batched gamepiece layouts
 
 From the renderer project directory, with the field assets available, run:
@@ -110,7 +118,7 @@ To require at least two pieces in every left COS camera view, run the generator 
 ./.venv/bin/python -m simulation_renderer generate-layouts --batch-size 5 --num-batches 10 --min-visible 2 --seed 2023 --output ../runtime/cos-left-layouts --name practice
 ```
 
-`--min-visible` defaults to zero. For a gamepiece to count, a strict majority of its points must project inside the calibrated left-camera image and clear the conservative occlusion bounds of field objects and other gamepieces. By default each gamepiece has one point at the center of its mesh-local bounding box. With `--max-distance METERS`, a piece counts only if its geometric center is within that XY distance of the left camera, including when named landmarks are used. Omit the flag for uncapped visibility.
+`--min-visible` defaults to 3; pass `--min-visible 0` to disable the check. For a gamepiece to count, a strict majority of its points must project inside the calibrated left-camera image and clear the conservative occlusion bounds of field objects and other gamepieces. By default each gamepiece has one point at the center of its mesh-local bounding box. With `--max-distance METERS` (default 6), a piece counts only if its geometric center is within that XY distance of the left camera, including when named landmarks are used. Set `max_distance: null` in a `--config` file for uncapped visibility.
 
 ## Batch render generated layouts
 
@@ -139,7 +147,7 @@ Each label row describes one cone (`0`), cube (`1`), or coral (`2`). It contains
 
 Batch rendering also writes one `keypoints.json` at the root of the output directory. Use `--manifest-name` to change its stem. Standalone `render` writes `<image-stem>.keypoints.json` beside the image. The versioned manifest lists the landmark names in `classes` and one record per frame in `images`. Each frame has a relative `image` path, `width`, `height`, and a `points` list. Each point has a zero-based `class_id` into `classes`, a zero-based `piece_index` into the scene sidecar's `pieces` array, and fractional pixel coordinates `x`, `y` measured from the upper-left. The manifest includes in-frame projections of occluded points. A frame with no in-frame points has an empty list.
 
-By default each piece has one landmark named `center`. To use named landmarks, save the following example as `../runtime/landmarks.json` and pass it explicitly to both layout commands. Positions are in asset-local meters after applying any mesh node transforms and before applying the scene's scale, import rotation, or field pose. The cone's `top` is the center of its chopped tip. Each rounded corner is represented by a mesh point.
+By default each piece has one landmark named `center`. To use named landmarks, save the following example as `../runtime/landmarks.json` and pass it explicitly to both layout commands. Positions are in asset-local meters after applying any mesh node transforms and before applying the scene's scale, import rotation, or field pose. The cone's `top` is the center of its chopped tip. Each rounded corner is represented by a mesh point. The two coral `end` points are the centers of the pipe's end circles on its axis; standing upright, they are the bottom and top centers. Include only the kinds you generate: a coral-only run needs just `coral`.
 
 ```json
 {
@@ -159,6 +167,10 @@ By default each piece has one landmark named `center`. To use named landmarks, s
     {"name": "corner", "position": [0.09181478, -0.08889998, 0.09123633]},
     {"name": "corner", "position": [0.09123633, 0.08889998, -0.09181478]},
     {"name": "corner", "position": [0.09181478, 0.08889998, 0.09123633]}
+  ],
+  "coral": [
+    {"name": "end", "position": [0, 0, 0]},
+    {"name": "end", "position": [0.30162501, 0, 0]}
   ]
 }
 ```
@@ -168,7 +180,7 @@ By default each piece has one landmark named `center`. To use named landmarks, s
 ./.venv/bin/python -m simulation_renderer render-layouts --layouts ../runtime/landmark-layouts --output ../runtime/landmark-renders --keypoints --keypoints-file ../runtime/landmarks.json
 ```
 
-With these definitions, three cone points or five cube points must pass the visibility check for the piece to count. For standalone rendering, put the corresponding landmark list in each gamepiece's `keypoints` field in the scene JSON, then pass `--keypoints` to `render`.
+With these definitions, three cone points, five cube points, or both coral ends must pass the visibility check for the piece to count. For standalone rendering, put the corresponding landmark list in each gamepiece's `keypoints` field in the scene JSON, then pass `--keypoints` to `render`.
 
 ## Validation
 

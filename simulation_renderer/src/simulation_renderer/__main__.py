@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from .cli_config import DEFAULT_CONFIG_PATH, load_cli_defaults
 from .model import Scene, load_scene
 from .paths import RUNTIME_DIR
 
@@ -41,42 +42,54 @@ def _runtime() -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description='FRC field viewer, renderer, and layout generator')
+    config_parser = argparse.ArgumentParser(add_help=False)
+    config_parser.add_argument('--config', type=Path,
+                               help=f'YAML whose keys override {relpath(DEFAULT_CONFIG_PATH)} (place before the subcommand)')
+    config_args, _ = config_parser.parse_known_args()
+    parser = argparse.ArgumentParser(description='FRC field viewer, renderer, and layout generator',
+                                     parents=[config_parser])
+    try:
+        defaults = load_cli_defaults(config_args.config)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('fetch-field', help='Fetch the pinned field assets')
     view = commands.add_parser('view', help='Launch the browser viewer')
     view.add_argument('--scene', type=Path)
-    view.add_argument('--host', default='127.0.0.1')
-    view.add_argument('--port', type=int, default=8080)
+    view.add_argument('--host')
+    view.add_argument('--port', type=int)
     render = commands.add_parser('render', help='Render one scene')
     render.add_argument('--scene', type=Path)
-    render.add_argument('--output', type=Path, default=Path(relpath(RUNTIME_DIR / 'render.png')))
+    render.add_argument('--output', type=Path, help='Output PNG (default: render.png under runtime)')
     render.add_argument('--keypoints', action='store_true', help='Use gamepiece landmarks from the scene JSON')
     generate = commands.add_parser('generate-layouts', help='Generate one JSON layout per batch')
     generate.add_argument('--batch-size', type=int, required=True, help='Robot poses per layout')
-    generate.add_argument('--num-batches', type=int, default=1)
-    generate.add_argument('--piece-count-mean', type=float, default=8)
-    generate.add_argument('--piece-count-std', type=float, default=3)
-    generate.add_argument('--robot-length', type=float, default=.8, help='Bumper-to-bumper length in meters')
-    generate.add_argument('--robot-width', type=float, default=.8, help='Bumper-to-bumper width in meters')
+    generate.add_argument('--num-batches', type=int)
+    generate.add_argument('--piece-count-mean', type=float)
+    generate.add_argument('--piece-count-std', type=float)
+    generate.add_argument('--robot-length', type=float, help='Bumper-to-bumper length in meters')
+    generate.add_argument('--robot-width', type=float, help='Bumper-to-bumper width in meters')
     generate.add_argument('--seed', type=int)
-    generate.add_argument('--min-visible', '--min_visible', type=int, default=0,
+    generate.add_argument('--min-visible', '--min_visible', type=int,
                           help='Minimum gamepieces with a visible majority of points in every left-camera view')
     generate.add_argument('--max-distance', type=float, metavar='METERS',
                           help='Maximum XY distance from the left camera to a counted gamepiece center')
-    generate.add_argument('--kinds', default='cone,cube',
+    generate.add_argument('--kinds',
                           help='Comma-separated gamepiece kinds to sample with equal probability (cone, cube, coral)')
     generate.add_argument('--output', type=Path, help='New output directory (default: fresh directory under runtime)')
-    generate.add_argument('--name', default='batch', help='Filename prefix for numbered layout JSON files')
+    generate.add_argument('--name', help='Filename prefix for numbered layout JSON files')
     batch_render = commands.add_parser('render-layouts', help='Render all robot poses in generated layouts')
     batch_render.add_argument('--layouts', type=Path, required=True)
     batch_render.add_argument('--output', type=Path, required=True)
-    batch_render.add_argument('--name', default='frame', help='Filename prefix for rendered images and their labels')
-    batch_render.add_argument('--dataset-name', default='dataset', help='Filename stem for the dataset YAML')
-    batch_render.add_argument('--manifest-name', default='keypoints', help='Filename stem for the keypoint JSON manifest')
+    batch_render.add_argument('--name', help='Filename prefix for rendered images and their labels')
+    batch_render.add_argument('--dataset-name', help='Filename stem for the dataset YAML')
+    batch_render.add_argument('--manifest-name', help='Filename stem for the keypoint JSON manifest')
     for command in (generate, batch_render):
         command.add_argument('--keypoints', action='store_true', help='Use named landmarks instead of mesh centers')
         command.add_argument('--keypoints-file', type=Path, help='JSON with cone and cube landmark definitions')
+    for name, command in commands.choices.items():
+        if (section := defaults.for_command(name)) is not None:
+            command.set_defaults(**section.model_dump())
     args = parser.parse_args()
     if args.command == 'fetch-field':
         from .assets import fetch_field
@@ -122,7 +135,7 @@ def main() -> None:
         from .renderer import RenderService
 
         try:
-            destination: Path = args.output
+            destination: Path = args.output or Path(relpath(RUNTIME_DIR / 'render.png'))
             state = load_scene(args.scene) if args.scene else Scene()
             calibration = state.calibration
             if calibration is None:
