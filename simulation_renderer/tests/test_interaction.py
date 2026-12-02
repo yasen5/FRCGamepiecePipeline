@@ -31,3 +31,20 @@ def test_placement_document_pipeline(tmp_path: Path, asset: str) -> None:
                 assert restored.position == piece.position
                 assert restored.rotation == piece.rotation
                 assert restored.material == piece.material
+
+
+def test_coral_end_landmarks_follow_pipe_axis() -> None:
+    from simulation_renderer.keypoints import world_points
+
+    piece = default_coral()
+    assert piece.gamepiece is not None
+    ends = [(0., 0., 0.), (.30162501, 0., 0.)]
+    place(piece, 4, 3)
+    bottom, top = world_points(ends, piece.position, piece.rotation, piece.import_rotation)
+    np.testing.assert_allclose(bottom, (4, 3, 0), atol=1e-9)
+    np.testing.assert_allclose(top, (4, 3, .30162501), atol=1e-9)
+    piece.gamepiece.stance = 'fallen'
+    place(piece, 4, 3)
+    first, second = world_points(ends, piece.position, piece.rotation, piece.import_rotation)
+    assert first[2] == pytest.approx(.05715, abs=1e-4) and second[2] == pytest.approx(first[2])
+    assert np.linalg.norm(second - first) == pytest.approx(.30162501)

@@ -51,3 +51,26 @@ def test_scene_roundtrip_and_invalid_calibration(tmp_path: Path) -> None:
     assert Path(loaded.pieces[0].path) == Path(state.pieces[0].path).resolve()
     with pytest.raises(ValidationError):
         Calibration.model_validate_json('{"width":0}')
+
+
+def test_gamepiece_calibration_looks_level() -> None:
+    from simulation_renderer.camera import ImageProjector, robot_camera_pose
+    from simulation_renderer.model import load_calibration
+    from simulation_renderer.paths import PROJECT_DIR
+
+    c = load_calibration(PROJECT_DIR / 'configs' / 'cameras' / 'gamepiece.json')
+    assert c.extrinsics.translation_z == pytest.approx(.157)
+    pose = robot_camera_pose((1, 2, 0), c)
+    np.testing.assert_allclose(pose[:3, 3], [1, 2, .157])
+    # A point straight ahead at camera height lands on the principal point (the horizon).
+    _, pixels = ImageProjector(c, distorted=True).project(np.array([[3., 2., .157]]), pose)
+    np.testing.assert_allclose(pixels[0], [c.intrinsics.cx, c.intrinsics.cy], atol=1e-6)
+
+
+def test_load_calibration_rejects_invalid(tmp_path: Path) -> None:
+    from simulation_renderer.model import load_calibration
+
+    path = tmp_path / 'camera.json'
+    path.write_text('{"width": 1280}')
+    with pytest.raises(ValueError, match='Invalid camera calibration'):
+        load_calibration(path)

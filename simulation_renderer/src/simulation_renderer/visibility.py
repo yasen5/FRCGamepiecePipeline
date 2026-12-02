@@ -5,7 +5,7 @@ from math import hypot
 import numpy as np
 
 from .camera import ImageProjector, Matrix, robot_camera_pose
-from .model import Vec3, default_calibration
+from .model import Calibration, Vec3, default_calibration
 
 Bounds3D = tuple[Vec3, Vec3]
 
@@ -35,8 +35,8 @@ def _blocked(origin: Matrix, target: Matrix, bounds: Matrix) -> bool:
 
 class LeftCameraVisibility:
     def __init__(self, obstacles: list[Bounds3D], targets: list[SightTarget], *,
-                 max_distance: float | None = None) -> None:
-        self.calibration = default_calibration()
+                 max_distance: float | None = None, calibration: Calibration | None = None) -> None:
+        self.calibration = calibration if calibration is not None else default_calibration()
         self.projector = ImageProjector(self.calibration, distorted=True)
         self.max_distance = max_distance
         self.centers = [target.center for target in targets]

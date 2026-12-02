@@ -1,6 +1,6 @@
 # Default CLI arguments for `python -m simulation_renderer`.
 # Each section matches a subcommand; keys are the option names with dashes replaced by underscores.
-# Command-line flags override these values. Pass `--config PATH` (before the subcommand) to layer
+# Command-line flags override these values. Pass `--config PATH` to layer
 # another YAML with the same layout on top of this file; it only needs the keys it changes.
 # Relative paths are resolved from the current working directory, as on the command line.
 
@@ -14,24 +14,21 @@ render:
   output: null # (path, optional) output PNG; null writes ../runtime/render.png
   keypoints: false # (bool) use gamepiece landmarks from the scene JSON
 
-generate-layouts:
-  num_batches: 1 # (int) number of layout JSON files to generate
+generate:
+  count: 1 # (int) number of rendered views; each has its own gamepiece arrangement and one robot pose
   piece_count_mean: 8 # (float) mean of the rounded normal gamepiece count
   piece_count_std: 3 # (float) standard deviation of the gamepiece count
   robot_length: 0.8 # (float) bumper-to-bumper length in meters
   robot_width: 0.8 # (float) bumper-to-bumper width in meters
   seed: null # (int, optional) random seed; null is nondeterministic
-  min_visible: 3 # (int) minimum gamepieces visible in every left-camera view
-  max_distance: 6.0 # (float, optional) max XY distance in meters from the left camera to a counted piece; null is uncapped
+  min_visible: 3 # (int) minimum gamepieces visible in every camera view
+  max_distance: 6.0 # (float, optional) max XY distance in meters from the camera to a counted piece; null is uncapped
   kinds: cone,cube # (str) comma-separated gamepiece kinds to sample (cone, cube, coral)
   output: null # (path, optional) new output directory; null creates a fresh directory under ../runtime
-  name: batch # (str) filename prefix for numbered layout JSON files
-  keypoints: false # (bool) use named landmarks instead of mesh centers
-  keypoints_file: null # (path, optional) JSON with landmark definitions; required with keypoints
-
-render-layouts:
   name: frame # (str) filename prefix for rendered images and their labels
   dataset_name: dataset # (str) filename stem for the dataset YAML
   manifest_name: keypoints # (str) filename stem for the keypoint JSON manifest
+  val_fraction: 0.05 # (float) fraction of views, taken from the end, written to the val split (at least one when there are 2+ views)
   keypoints: false # (bool) use named landmarks instead of mesh centers
   keypoints_file: null # (path, optional) JSON with landmark definitions; required with keypoints
+  calibration: null # (path, optional) frc971/cos camera JSON, e.g. configs/cameras/gamepiece.json; null is the left AprilTag camera

@@ -1,0 +1,89 @@
+"""Render generated layout files, one image per layout, with a shared robot-camera renderer."""
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+
+from .camera import ImageProjector, camera_pose
+from .keypoints import KeypointManifest, LayoutKeypoints, PieceKind, SceneLandmarks
+from .layouts import Layout
+from .model import PIECE_KINDS, Calibration, GamepiecePlacement, Piece, Scene, default_calibration, stock_piece
+from .paths import FIELD_DIR, output_name
+from .renderer import RenderService
+from .yolo import PoseInstance, pose_dataset, write_dataset
+
+CHECKPOINT_EVERY = 20  # layouts between manifest and dataset YAML rewrites; the manifest grows with every image
+
+
+def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoints: LayoutKeypoints | None = None,
+                   kinds: Sequence[PieceKind] = PIECE_KINDS, *, name: str = 'frame', dataset_name: str = 'dataset',
+                   manifest_name: str = 'keypoints', calibration: Calibration | None = None,
+                   val_fraction: float = .05) -> Path:
+    """Render ``total`` layouts as they are produced. The last ``val_fraction`` of them form the val split."""
+    if not 0 <= val_fraction < 1:
+        raise ValueError('Validation fraction must be in [0, 1)')
+    if total < 1:
+        raise ValueError('Layout count must be positive')
+    name, dataset_name, manifest_name = map(output_name, (name, dataset_name, manifest_name))
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f'Output directory already exists: {output}')
+    val_count = 0
+    if total > 1 and val_fraction > 0:
+        val_count = min(total - 1, max(1, round(total * val_fraction)))
+
+    classes = ['center']
+    if keypoints is not None:
+        for kind in kinds:
+            keypoints.for_kind(kind)
+        classes = sorted({point.name for kind in PIECE_KINDS for point in keypoints.defined(kind) or ()})
+    manifest = KeypointManifest(classes=classes, images=[])
+    dataset = pose_dataset(keypoints, has_val=val_count > 0)
+    class_ids = {name: index for index, name in enumerate(classes)}
+    if calibration is None:
+        calibration = default_calibration()
+    projector = ImageProjector(calibration, distorted=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Write straight into the output directory so a long run keeps every finished frame on disk,
+    # and checkpoint the manifest and dataset YAML every CHECKPOINT_EVERY layouts.
+    output.mkdir()
+    copied = output / 'layouts'
+    copied.mkdir()
+    service = RenderService()
+    try:
+        for index, layout in enumerate(layouts):
+            split = 'val' if index >= total - val_count else 'train'
+            labels = output / 'labels' / split
+            labels.mkdir(parents=True, exist_ok=True)
+            (copied / f'layout-{index + 1:06d}.json').write_text(layout.model_dump_json(indent=2) + '\n')
+            pieces: list[Piece] = []
+            for item in layout.gamepieces:
+                piece = stock_piece(item.kind, str(FIELD_DIR))
+                piece.position = item.position
+                piece.rotation = item.rotation
+                piece.gamepiece = GamepiecePlacement(theta=item.rotation[2],
+                                                     stance='fallen' if item.rotation[1] == 90 else 'upright')
+                if keypoints is not None:
+                    piece.keypoints = keypoints.for_kind(item.kind)
+                pieces.append(piece)
+            scene = Scene(calibration=calibration, pieces=pieces, robot_xy_heading=layout.robot_pose)
+            landmarks = SceneLandmarks.from_scene(scene, named=keypoints is not None)
+            instances: list[PoseInstance] = []
+            offset = 0
+            for item, piece in zip(layout.gamepieces, pieces, strict=True):
+                end = offset + (len(piece.keypoints) if keypoints is not None else 1)
+                instances.append(PoseInstance.from_piece(item.kind, piece, landmarks.points[offset:end]))
+                offset = end
+            stem = f'{name}_{index}'
+            destination = output / 'images' / split / f'{stem}.png'
+            service.executor.submit(service.export, scene, destination).result()
+            manifest.images.append(landmarks.annotate(
+                scene, projector, destination.relative_to(output).as_posix(), class_ids))
+            camera = camera_pose(scene)
+            rows = [row for instance in instances
+                    if (row := instance.label(projector, camera, dataset['kpt_shape'][0])) is not None]
+            (labels / f'{stem}.txt').write_text(''.join(f'{row}\n' for row in rows), encoding='utf-8')
+            if (index + 1) % CHECKPOINT_EVERY == 0 or index + 1 == total:
+                manifest.write(output / f'{manifest_name}.json')
+                write_dataset(output / f'{dataset_name}.yaml', dataset)
+                print(f'layout {index + 1}/{total} done', flush=True)
+    finally:
+        service.executor.shutdown()
+    return output

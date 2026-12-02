@@ -22,7 +22,7 @@ class PoseDataset(TypedDict):
     kpt_names: dict[int, list[str]]
 
 
-def pose_dataset(keypoints: LayoutKeypoints | None, batch_count: int) -> PoseDataset:
+def pose_dataset(keypoints: LayoutKeypoints | None, *, has_val: bool) -> PoseDataset:
     names: dict[int, str] = {class_id: kind for kind, class_id in CLASS_IDS.items()}
     slots = {class_id: ['center'] if keypoints is None else
              [point.name for point in keypoints.defined(kind) or ()]
@@ -30,7 +30,7 @@ def pose_dataset(keypoints: LayoutKeypoints | None, batch_count: int) -> PoseDat
     slot_count = max(1, *(len(points) for points in slots.values()))
     for points in slots.values():
         points.extend(f'unused_{index + 1}' for index in range(len(points), slot_count))
-    return PoseDataset(train='images/train', val='images/val' if batch_count > 1 else 'images/train',
+    return PoseDataset(train='images/train', val='images/val' if has_val else 'images/train',
                        names=names, kpt_shape=(slot_count, 3), kpt_names=slots)
 
 

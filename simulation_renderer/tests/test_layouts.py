@@ -1,4 +1,4 @@
-"""CPU coverage of cached geometry, batch serialization, and placement."""
+"""CPU coverage of cached geometry, layout serialization, and placement."""
 from itertools import combinations
 from math import cos, hypot, radians, sin
 from pathlib import Path
@@ -10,8 +10,8 @@ import trimesh
 
 from simulation_renderer.camera import camera_pose
 from simulation_renderer.keypoints import LayoutKeypoints, world_points
-from simulation_renderer.layouts import LayoutBatch, LayoutOptions, generate_layouts, layout_visibility, load_geometry
-from simulation_renderer.model import Keypoint, Scene, stock_piece
+from simulation_renderer.layouts import Layout, LayoutOptions, generate_layouts, layout_visibility, load_geometry
+from simulation_renderer.model import Keypoint, Scene, Vec3, stock_piece
 
 
 def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -50,22 +50,23 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(trimesh, 'load_scene', unexpected_mesh_load)
     warm = load_geometry(cache, field_dir, cone_path)
     assert warm == geometry
-    options = LayoutOptions(batch_size=40, num_batches=4, robot_length=1., robot_width=.6, seed=73)
+    options = LayoutOptions(count=12, robot_length=1., robot_width=.6, seed=73)
     first = generate_layouts(options, geometry, tmp_path / 'first')
     second = generate_layouts(options, warm, tmp_path / 'second', name='practice')
-    batches = sorted(first.glob('*.json'))
-    assert len(batches) == 4
-    assert sorted(path.name for path in second.glob('*.json')) == [f'practice-{index:06d}.json' for index in range(1, 5)]
+    documents = sorted(first.glob('*.json'))
+    assert len(documents) == 12
+    assert sorted(path.name for path in second.glob('*.json')) == [f'practice-{index:06d}.json' for index in range(1, 13)]
     counts: set[int] = set()
     variants: set[tuple[str, float]] = set()
     obstacle = np.array([[2.81, 2.81], [4.81, 2.81], [4.81, 4.81], [2.81, 4.81]], dtype=np.float32)
-    for document in batches:
-        assert document.read_bytes() == (second / document.name.replace('batch-', 'practice-', 1)).read_bytes()
-        batch = LayoutBatch.model_validate_json(document.read_bytes())
-        assert len(set(batch.robot_poses)) == 40
-        counts.add(len(batch.gamepieces))
+    poses: set[Vec3] = set()
+    for document in documents:
+        assert document.read_bytes() == (second / document.name.replace('layout-', 'practice-', 1)).read_bytes()
+        layout = Layout.model_validate_json(document.read_bytes())
+        poses.add(layout.robot_pose)
+        counts.add(len(layout.gamepieces))
         circles: list[tuple[float, float, float]] = []
-        for piece in batch.gamepieces:
+        for piece in layout.gamepieces:
             x, y, z = piece.position
             footprints = geometry.piece(piece.kind).footprints
             pitch = piece.rotation[1]
@@ -80,7 +81,7 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         for (x, y, radius), (px, py, other_radius) in combinations(circles, 2):
             assert hypot(x - px, y - py) > radius + other_radius
 
-        for x, y, theta in batch.robot_poses:
+        for x, y, theta in [layout.robot_pose]:
             angle = radians(theta)
             corners = np.array([(x + dx * cos(angle) - dy * sin(angle),
                                  y + dx * sin(angle) + dy * cos(angle))
@@ -90,13 +91,14 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
             assert cv2.intersectConvexConvex(corners, obstacle)[0] == 0
             for px, py, radius in circles:
                 assert cv2.pointPolygonTest(corners, (px, py), True) < -radius
-        pose = camera_pose(Scene(robot_xy_heading=batch.robot_poses[0]))
+        pose = camera_pose(Scene(robot_xy_heading=layout.robot_pose))
         assert pose[2, 3] == pytest.approx(.3434)
+    assert len(poses) == 12
     assert len(counts) > 1
     assert variants == {('cone', 0), ('cone', 90), ('cube', 0), ('cube', 90)}
 
     max_distance = 5.
-    visible_options = LayoutOptions(5, num_batches=2, seed=73, min_visible=2, max_distance=max_distance)
+    visible_options = LayoutOptions(count=6, seed=73, min_visible=2, max_distance=max_distance)
     landmarks = LayoutKeypoints(
         cone=[Keypoint(name='top', position=(0, 0, -.35)),
               *[Keypoint(name='corner', position=(x, y, .05)) for x in (-.1, .1) for y in (-.1, .1)]],
@@ -106,30 +108,29 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     repeated = generate_layouts(visible_options, warm, tmp_path / 'visible-repeated', landmarks)
     for document in sorted(visible.glob('*.json')):
         assert document.read_bytes() == (repeated / document.name).read_bytes()
-        batch = LayoutBatch.model_validate_json(document.read_bytes())
-        visibility = layout_visibility(warm, batch.gamepieces, landmarks, max_distance=max_distance)
-        assert all(visibility.meets_minimum(pose, 2) for pose in batch.robot_poses)
+        layout = Layout.model_validate_json(document.read_bytes())
+        visibility = layout_visibility(warm, layout.gamepieces, landmarks, max_distance=max_distance)
+        assert visibility.meets_minimum(layout.robot_pose, 2)
         centers = [world_points([warm.piece(piece.kind).center], piece.position, piece.rotation,
                                 stock_piece(piece.kind).import_rotation)[0]
-                   for piece in batch.gamepieces]
-        for pose in batch.robot_poses:
-            x, y = camera_pose(Scene(robot_xy_heading=pose))[:2, 3]
-            assert sum(hypot(center[0] - x, center[1] - y) <= max_distance for center in centers) >= 2
+                   for piece in layout.gamepieces]
+        x, y = camera_pose(Scene(robot_xy_heading=layout.robot_pose))[:2, 3]
+        assert sum(hypot(center[0] - x, center[1] - y) <= max_distance for center in centers) >= 2
 
-    coral_dir = generate_layouts(LayoutOptions(3, num_batches=3, seed=73, kinds=('coral',)),
+    coral_dir = generate_layouts(LayoutOptions(count=3, seed=73, kinds=('coral',)),
                                  geometry, tmp_path / 'coral')
     coral_pieces = [piece for document in coral_dir.glob('*.json')
-                    for piece in LayoutBatch.model_validate_json(document.read_bytes()).gamepieces]
+                    for piece in Layout.model_validate_json(document.read_bytes()).gamepieces]
     assert {(piece.kind, piece.rotation[1]) for piece in coral_pieces} == {('coral', 0), ('coral', 90)}
     with pytest.raises(ValueError, match='nonempty subset'):
-        LayoutOptions(1, kinds=())
+        LayoutOptions(kinds=())
 
-    empty_dir = generate_layouts(LayoutOptions(1, piece_count_mean=0, piece_count_std=0, seed=73),
+    empty_dir = generate_layouts(LayoutOptions(piece_count_mean=0, piece_count_std=0, seed=73),
                                  geometry, tmp_path / 'empty')
-    assert LayoutBatch.model_validate_json(next(empty_dir.glob('*.json')).read_bytes()).gamepieces == []
+    assert Layout.model_validate_json(next(empty_dir.glob('*.json')).read_bytes()).gamepieces == []
     impossible = tmp_path / 'impossible'
-    with pytest.raises(ValueError, match='Batch 1: could not place robot pose 1'):
-        generate_layouts(LayoutOptions(1, robot_length=100), geometry, impossible)
+    with pytest.raises(ValueError, match='Layout 1: could not place the robot pose'):
+        generate_layouts(LayoutOptions(robot_length=100), geometry, impossible)
     assert not impossible.exists()
 
 
@@ -168,4 +169,4 @@ def test_left_camera_visibility() -> None:
     assert LeftCameraVisibility([], [five], max_distance=distance).meets_minimum(pose, 1)
     assert not LeftCameraVisibility([], [five], max_distance=distance - .01).meets_minimum(pose, 1)
     with pytest.raises(ValueError, match='fixed gamepiece count'):
-        LayoutOptions(5, piece_count_mean=1, piece_count_std=0, min_visible=2)
+        LayoutOptions(piece_count_mean=1, piece_count_std=0, min_visible=2)

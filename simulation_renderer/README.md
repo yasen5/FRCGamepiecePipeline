@@ -82,72 +82,70 @@ The pinned [AdvantageScope field archive](https://github.com/Mechanical-Advantag
 
 ## CLI defaults
 
-Every subcommand option's default lives in `configs/default.yaml`, one section per subcommand. Flags on the command line override it. To change several defaults at once, write a YAML with the same layout containing only the keys you want to change, and pass it before the subcommand:
+Every subcommand option's default lives in `configs/default.yaml`, one section per subcommand. Flags on the command line override it. `--config PATH` layers a YAML with the same layout on top; it only needs the keys you change:
 
-```sh
-./.venv/bin/python -m simulation_renderer --config ../runtime/my-defaults.yaml generate-layouts --batch-size 32
+```yaml
+# ../runtime/my-defaults.yaml
+generate:
+  min_visible: 2
+  max_distance: 8.0
+  kinds: cone,cube,coral
 ```
 
-## Generate batched gamepiece layouts
+```sh
+./.venv/bin/python -m simulation_renderer generate --config ../runtime/my-defaults.yaml --count 500
+```
+
+## Generate a dataset
 
 From the renderer project directory, with the field assets available, run:
 
 ```sh
-./.venv/bin/python -m simulation_renderer generate-layouts --batch-size 32 --num-batches 10 --seed 2023
+./.venv/bin/python -m simulation_renderer generate --count 320 --config ../runtime/my-defaults.yaml
 ```
 
-The command prints the run directory under `../runtime/`. Use `--output` to name a new directory and `--name` to set the prefix of its numbered layout files. For example, `--name practice` writes `practice-000001.json`, `practice-000002.json`, and so on. Each JSON contains one gamepiece layout and exactly `--batch-size` robot poses. Reuse the layout across those views and compose each robot pose with the camera extrinsics.
+One step samples the layouts and renders them. `--count` is the number of rendered views; every other setting comes from the YAML. The command prints the dataset directory under `../runtime/` (or the new directory given with `--output`). Each view's layout is copied to `layouts/` in that directory. Each JSON holds its own freshly sampled gamepiece arrangement and exactly one robot pose, so every rendered image shows a different scene. Layouts are not shared between images. Compose the robot pose with the camera extrinsics to place the camera.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "gamepieces": [
     {"kind": "cone", "position": [4.0, 5.0, 0.0127], "rotation": [0, 0, 130]}
   ],
-  "robot_poses": [[5.2, 4.1, 135], [6.3, 4.7, 180]]
+  "robot_pose": [5.2, 4.1, 135]
 }
 ```
 
-Positions are in meters in the blue-origin field frame. Gamepiece angles are roll, pitch, and yaw in degrees before applying the asset's import correction. A cone uses the chopped cone with its 180° X import correction. A cube uses `assets/field/model_1.glb` with a 90° X import correction. A coral uses `assets/2025ReefscapeCoral.glb` (the 4.5 in PVC pipe, axis along GLB +X from an end at the origin) with a −90° Y import correction, so the upright stance stands it on its end and the fallen stance lays it on its side. Coral keeps a slightly glossy white PVC material (roughness 0.35, specular 0.5) instead of the matte gamepiece finish. Copy the downloaded GLB into `assets/`; GLBs are gitignored. Robot poses are `[x, y, theta]`, with counterclockwise heading in degrees and implicit zero Z, roll, and pitch. A downstream renderer supplies the assets and calibration.
+Positions are in meters in the blue-origin field frame. Gamepiece angles are roll, pitch, and yaw in degrees before applying the asset's import correction. A cone uses the chopped cone with its 180° X import correction. A cube uses `assets/field/model_1.glb` with a 90° X import correction. A coral uses `assets/2025ReefscapeCoral.glb` (the 4.5 in PVC pipe, axis along GLB +X from an end at the origin) with a −90° Y import correction, so the upright stance stands it on its end and the fallen stance lays it on its side. Coral keeps a slightly glossy white PVC material (roughness 0.35, specular 0.5) instead of the matte gamepiece finish. Copy the downloaded GLB into `assets/`; GLBs are gitignored. The robot pose is `[x, y, theta]`, with counterclockwise heading in degrees and implicit zero Z, roll, and pitch. A downstream renderer supplies the assets and calibration.
 
-The piece count is a rounded normal draw clamped to zero, controlled by `--piece-count-mean` (8) and `--piece-count-std` (3). Piece types and upright/fallen stances are sampled independently with equal probability. `--kinds` selects the sampled types as a comma-separated list (default `cone,cube`; for example `--kinds coral` or `--kinds cone,cube,coral`). The robot footprint defaults to 0.8 × 0.8 m including bumpers. Set `--robot-length` and `--robot-width` for a different robot. Poses must clear the gamepieces, field boundary, and conservative static obstacle bounds. The first run caches field bounds and piece contact heights under `../runtime/`. Subsequent runs reuse that cache without loading meshes.
+The piece count is a rounded normal draw clamped to zero, controlled by `--piece-count-mean` (8) and `--piece-count-std` (3). Piece types and upright/fallen stances are sampled independently with equal probability. `--kinds` selects the sampled types as a comma-separated list (default `cone,cube`; for example `--kinds coral` or `--kinds cone,cube,coral`). The robot footprint defaults to 0.8 × 0.8 m including bumpers. Set `--robot-length` and `--robot-width` for a different robot. The pose must clear the gamepieces, field boundary, and conservative static obstacle bounds. The first run caches field bounds and piece contact heights under `../runtime/`. Subsequent runs reuse that cache without loading meshes.
 
-To require at least two pieces in every left COS camera view, run the generator with `--min-visible 2`.
-
-```sh
-./.venv/bin/python -m simulation_renderer generate-layouts --batch-size 5 --num-batches 10 --min-visible 2 --seed 2023 --output ../runtime/cos-left-layouts --name practice
-```
+To require at least two pieces in the robot camera view, set `min_visible: 2` in the config (or pass `--min-visible 2`).
 
 `--min-visible` defaults to 3; pass `--min-visible 0` to disable the check. For a gamepiece to count, a strict majority of its points must project inside the calibrated left-camera image and clear the conservative occlusion bounds of field objects and other gamepieces. By default each gamepiece has one point at the center of its mesh-local bounding box. With `--max-distance METERS` (default 6), a piece counts only if its geometric center is within that XY distance of the left camera, including when named landmarks are used. Set `max_distance: null` in a `--config` file for uncapped visibility.
 
-## Batch render generated layouts
+## Dataset output
 
-From the renderer project directory, pass the directory printed by `generate-layouts` to `--layouts` and a new directory to `--output`.
-
-```sh
-./.venv/bin/python -m simulation_renderer render-layouts --layouts ../runtime/cos-left-layouts --output ../runtime/cos-left-renders --name left --dataset-name practice
-```
-
-The output directory is one Ultralytics YOLO pose dataset. Pass its single root YAML (`practice.yaml` above, `dataset.yaml` by default) as the dataset file when training. Every PNG has a `.txt` label with the same stem under the corresponding `labels` directory. The renderer reserves the last batch for validation and puts earlier batches in training. With a single batch, both YAML entries point to `images/train`.
+The output directory is one Ultralytics YOLO pose dataset. Pass its single root YAML (`dataset.yaml` by default, or `--dataset-name`) as the dataset file when training. Every PNG has a `.txt` label with the same stem under the corresponding `labels` directory. The renderer reserves the last `--val-fraction` of the views (default 0.05, at least one) for validation and puts the earlier ones in training. Because every image has its own layout, the splits never share an arrangement. With a single layout, both YAML entries point to `images/train`.
 
 ```text
-cos-left-renders/
-  practice.yaml
-  images/train/left_0_0.png
-  labels/train/left_0_0.txt
-  images/val/left_9_0.png
-  labels/val/left_9_0.txt
+dataset/
+  dataset.yaml
+  images/train/frame_0.png
+  labels/train/frame_0.txt
+  images/val/frame_49.png
+  labels/val/frame_49.txt
 ```
 
-Frame names contain the `--name` prefix (default `frame`), the zero-based batch index, and the zero-based pose index. The renderer copies the input layouts to `layouts/` and writes a scene JSON sidecar with the same stem beside each PNG. Filename prefixes and stems start with a letter or digit and accept letters, digits, dots, underscores, and hyphens.
+Frame names contain the `--name` prefix (default `frame`), and the zero-based layout index. The renderer saves each layout under `layouts/` and writes a scene JSON sidecar with the same stem beside each PNG. Filename prefixes and stems start with a letter or digit and accept letters, digits, dots, underscores, and hyphens.
 
 Each label row describes one cone (`0`), cube (`1`), or coral (`2`). It contains a normalized box from the projected mesh, clipped to the image, followed by normalized keypoints in the order defined for that piece. Slot counts are fixed across the dataset. Missing slots and off-screen landmarks contain `0 0 0`. In-frame projections use visibility `2`, including projections behind occluders. An image without any labeled pieces has an empty `.txt` file.
 
 ## Keypoint annotations
 
-Batch rendering also writes one `keypoints.json` at the root of the output directory. Use `--manifest-name` to change its stem. Standalone `render` writes `<image-stem>.keypoints.json` beside the image. The versioned manifest lists the landmark names in `classes` and one record per frame in `images`. Each frame has a relative `image` path, `width`, `height`, and a `points` list. Each point has a zero-based `class_id` into `classes`, a zero-based `piece_index` into the scene sidecar's `pieces` array, and fractional pixel coordinates `x`, `y` measured from the upper-left. The manifest includes in-frame projections of occluded points. A frame with no in-frame points has an empty list.
+`generate` also writes one `keypoints.json` at the root of the output directory. Use `--manifest-name` to change its stem. Standalone `render` writes `<image-stem>.keypoints.json` beside the image. The versioned manifest lists the landmark names in `classes` and one record per frame in `images`. Each frame has a relative `image` path, `width`, `height`, and a `points` list. Each point has a zero-based `class_id` into `classes`, a zero-based `piece_index` into the scene sidecar's `pieces` array, and fractional pixel coordinates `x`, `y` measured from the upper-left. The manifest includes in-frame projections of occluded points. A frame with no in-frame points has an empty list.
 
-By default each piece has one landmark named `center`. To use named landmarks, save the following example as `../runtime/landmarks.json` and pass it explicitly to both layout commands. Positions are in asset-local meters after applying any mesh node transforms and before applying the scene's scale, import rotation, or field pose. The cone's `top` is the center of its chopped tip. Each rounded corner is represented by a mesh point. The two coral `end` points are the centers of the pipe's end circles on its axis; standing upright, they are the bottom and top centers. Include only the kinds you generate: a coral-only run needs just `coral`.
+By default each piece has one landmark named `center`. To use named landmarks, save the following example as `../runtime/landmarks.json` and pass it with `--keypoints-file`. Positions are in asset-local meters after applying any mesh node transforms and before applying the scene's scale, import rotation, or field pose. The cone's `top` is the center of its chopped tip. Each rounded corner is represented by a mesh point. The two coral `end` points are the centers of the pipe's end circles on its axis; standing upright, they are the bottom and top centers. Include only the kinds you generate: a coral-only run needs just `coral`.
 
 ```json
 {
@@ -176,8 +174,7 @@ By default each piece has one landmark named `center`. To use named landmarks, s
 ```
 
 ```sh
-./.venv/bin/python -m simulation_renderer generate-layouts --batch-size 5 --min-visible 2 --seed 2023 --output ../runtime/landmark-layouts --keypoints --keypoints-file ../runtime/landmarks.json
-./.venv/bin/python -m simulation_renderer render-layouts --layouts ../runtime/landmark-layouts --output ../runtime/landmark-renders --keypoints --keypoints-file ../runtime/landmarks.json
+./.venv/bin/python -m simulation_renderer generate --count 50 --keypoints --keypoints-file ../runtime/landmarks.json
 ```
 
 With these definitions, three cone points, five cube points, or both coral ends must pass the visibility check for the piece to count. For standalone rendering, put the corresponding landmark list in each gamepiece's `keypoints` field in the scene JSON, then pass `--keypoints` to `render`.

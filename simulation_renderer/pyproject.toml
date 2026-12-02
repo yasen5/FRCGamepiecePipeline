@@ -20,5 +20,7 @@ include = ["simulation_renderer*"]
 
 [tool.pyright]
 include = ["src", "tests", "../training"]
+# Diagnostic scripts import their sibling helpers (common.py) as top-level modules.
+extraPaths = ["../training/diagnostics"]
 typeCheckingMode = "basic"
 pythonVersion = "3.11"

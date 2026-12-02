@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 import yaml
 
 from .paths import PROJECT_DIR
@@ -29,8 +29,8 @@ class RenderDefaults(_Section):
     keypoints: bool
 
 
-class GenerateLayoutsDefaults(_Section):
-    num_batches: int
+class GenerateDefaults(_Section):
+    count: int
     piece_count_mean: float
     piece_count_std: float
     robot_length: float  # meters
@@ -41,28 +41,22 @@ class GenerateLayoutsDefaults(_Section):
     kinds: str
     output: Path | None
     name: str
-    keypoints: bool
-    keypoints_file: Path | None
-
-
-class RenderLayoutsDefaults(_Section):
-    name: str
     dataset_name: str
     manifest_name: str
+    val_fraction: float
     keypoints: bool
     keypoints_file: Path | None
+    calibration: Path | None
 
 
 class CliDefaults(_Section):
     view: ViewDefaults
     render: RenderDefaults
-    generate_layouts: GenerateLayoutsDefaults = Field(alias='generate-layouts')
-    render_layouts: RenderLayoutsDefaults = Field(alias='render-layouts')
+    generate: GenerateDefaults
 
     def for_command(self, command: str) -> _Section | None:
         sections: dict[str, _Section] = {'view': self.view, 'render': self.render,
-                                         'generate-layouts': self.generate_layouts,
-                                         'render-layouts': self.render_layouts}
+                                         'generate': self.generate}
         return sections.get(command)
 
 

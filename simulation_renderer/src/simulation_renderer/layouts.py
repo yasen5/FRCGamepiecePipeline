@@ -5,24 +5,24 @@ from math import cos, isfinite, radians, sin
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from typing import Annotated, Literal
+from typing import Iterator, Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import Field, PositiveFloat, ValidationError
+from pydantic import PositiveFloat, ValidationError
 
 from .camera import transform
 from .field import FieldConfig
 from .keypoints import LayoutKeypoints, mesh_center, world_points
-from .model import CUBE_IMPORT_ROTATION, PIECE_KINDS, PieceKind, Record, Vec3, stock_piece
+from .model import CUBE_IMPORT_ROTATION, PIECE_KINDS, Calibration, PieceKind, Record, Vec3, stock_piece
 from .paths import CONE_PATH, CORAL_PATH, FIELD_DIR, output_name
 from .visibility import Bounds3D, LeftCameraVisibility, SightTarget
 
 BoundsXY = tuple[float, float, float, float]
 MAX_ATTEMPTS = 1000
 MAX_LAYOUT_ATTEMPTS = 20
-__all__ = ['CUBE_IMPORT_ROTATION', 'LayoutBatch', 'LayoutGeometry', 'LayoutOptions', 'GamepiecePose',
-           'generate_layouts', 'layout_visibility', 'load_geometry']
+__all__ = ['CUBE_IMPORT_ROTATION', 'Layout', 'LayoutGeometry', 'LayoutOptions', 'GamepiecePose',
+           'generate_layouts', 'iter_layouts', 'layout_visibility', 'load_geometry']
 
 
 class GamepiecePose(Record):
@@ -31,10 +31,11 @@ class GamepiecePose(Record):
     rotation: Vec3
 
 
-class LayoutBatch(Record):
-    version: Literal[1] = 1
+class Layout(Record):
+    """One gamepiece arrangement and the single robot pose it is rendered from."""
+    version: Literal[2] = 2
     gamepieces: list[GamepiecePose]
-    robot_poses: Annotated[list[Vec3], Field(min_length=1)]
+    robot_pose: Vec3
 
 
 class PieceFootprint(Record):
@@ -61,8 +62,7 @@ class LayoutGeometry(Record):
 
 @dataclass(frozen=True)
 class LayoutOptions:
-    batch_size: int
-    num_batches: int = 1
+    count: int = 1  # number of layouts, each with its own gamepiece arrangement and robot pose
     piece_count_mean: float = 8
     piece_count_std: float = 3
     robot_length: float = .8
@@ -71,6 +71,8 @@ class LayoutOptions:
     min_visible: int = 0
     max_distance: float | None = None
     kinds: tuple[PieceKind, ...] = ('cone', 'cube')
+    # Camera used for the visibility check; None is the default left camera.
+    calibration: Calibration | None = None
 
     def __post_init__(self) -> None:
         if not self.kinds or any(kind not in PIECE_KINDS for kind in self.kinds):
@@ -79,8 +81,8 @@ class LayoutOptions:
             raise ValueError('Minimum visible gamepieces must be nonnegative')
         if self.max_distance is not None and (not isfinite(self.max_distance) or self.max_distance < 0):
             raise ValueError('--max-distance must be finite and nonnegative')
-        if self.batch_size < 1 or self.num_batches < 1:
-            raise ValueError('Batch size and number of batches must be positive')
+        if self.count < 1:
+            raise ValueError('Layout count must be positive')
         for value in (self.robot_length, self.robot_width):
             if not isfinite(value) or value <= 0:
                 raise ValueError('Robot dimensions must be finite and positive')
@@ -219,7 +221,8 @@ def _vec3(values: NDArray[np.float64]) -> Vec3:
 
 def layout_visibility(geometry: LayoutGeometry, gamepieces: list[GamepiecePose],
                       keypoints: LayoutKeypoints | None = None, *,
-                      max_distance: float | None = None) -> LeftCameraVisibility:
+                      max_distance: float | None = None,
+                      calibration: Calibration | None = None) -> LeftCameraVisibility:
     targets: list[SightTarget] = []
     for piece in gamepieces:
         shape = geometry.piece(piece.kind)
@@ -236,31 +239,31 @@ def layout_visibility(geometry: LayoutGeometry, gamepieces: list[GamepiecePose],
         points = world_points(canonical_points, piece.position, piece.rotation, correction)
         bounds = (_vec3(bounds_center - half_extent), _vec3(bounds_center + half_extent))
         targets.append(SightTarget(points if keypoints is None else points[1:], bounds, _vec3(points[0])))
-    return LeftCameraVisibility(geometry.occluders, targets, max_distance=max_distance)
+    return LeftCameraVisibility(geometry.occluders, targets, max_distance=max_distance, calibration=calibration)
 
 
-def _sample_batch(index: int, options: LayoutOptions, geometry: LayoutGeometry,
-                  field: _Field, rng: Random, keypoints: LayoutKeypoints | None) -> LayoutBatch:
+def _sample_layout(index: int, options: LayoutOptions, geometry: LayoutGeometry,
+                   field: _Field, rng: Random, keypoints: LayoutKeypoints | None) -> Layout:
     for _ in range(MAX_ATTEMPTS):
         count_draw = rng.gauss(options.piece_count_mean, options.piece_count_std)
         if not isfinite(count_draw):
-            raise ValueError(f'Batch {index}: sampled a non-finite gamepiece count')
+            raise ValueError(f'Layout {index}: sampled a non-finite gamepiece count')
         count = max(0, round(count_draw))
         if count >= options.min_visible:
             break
     else:
-        raise ValueError(f'Batch {index}: could not sample a piece count for minimum visibility {options.min_visible}')
+        raise ValueError(f'Layout {index}: could not sample a piece count for minimum visibility {options.min_visible}')
 
     for _ in range(MAX_LAYOUT_ATTEMPTS if options.min_visible else 1):
-        batch = _sample_arrangement(index, count, options, geometry, field, rng, keypoints)
-        if batch is not None:
-            return batch
-    raise ValueError(f'Batch {index}: could not find {options.batch_size} poses with '
+        layout = _sample_arrangement(index, count, options, geometry, field, rng, keypoints)
+        if layout is not None:
+            return layout
+    raise ValueError(f'Layout {index}: could not find a robot pose with '
                      f'at least {options.min_visible} visible gamepieces')
 
 
 def _sample_arrangement(index: int, count: int, options: LayoutOptions, geometry: LayoutGeometry,
-                        field: _Field, rng: Random, keypoints: LayoutKeypoints | None) -> LayoutBatch | None:
+                        field: _Field, rng: Random, keypoints: LayoutKeypoints | None) -> Layout | None:
     gamepieces: list[GamepiecePose] = []
     circles: list[tuple[float, float, float]] = []
     for item in range(1, count + 1):
@@ -279,43 +282,45 @@ def _sample_arrangement(index: int, count: int, options: LayoutOptions, geometry
                                                 rotation=(0, 90 * stance, yaw)))
                 break
         else:
-            raise ValueError(f'Batch {index}: could not place gamepiece {item} of {count}')
+            raise ValueError(f'Layout {index}: could not place gamepiece {item} of {count}')
 
     visibility = None
     if options.min_visible:
-        visibility = layout_visibility(geometry, gamepieces, keypoints, max_distance=options.max_distance)
-    robot_poses: list[Vec3] = []
-    for pose_index in range(1, options.batch_size + 1):
-        for _ in range(MAX_ATTEMPTS):
-            pose = (rng.random() * field.width, rng.random() * field.height, rng.random() * 360)
-            if not field.robot_is_clear(pose, options.robot_length / 2, options.robot_width / 2, circles):
-                continue
-            if visibility is not None and not visibility.meets_minimum(pose, options.min_visible):
-                continue
-            robot_poses.append(pose)
-            break
-        else:
-            if visibility is not None:
-                return None
-            raise ValueError(f'Batch {index}: could not place robot pose {pose_index} of {options.batch_size}')
-    return LayoutBatch(gamepieces=gamepieces, robot_poses=robot_poses)
+        visibility = layout_visibility(geometry, gamepieces, keypoints, max_distance=options.max_distance,
+                                       calibration=options.calibration)
+    for _ in range(MAX_ATTEMPTS):
+        pose = (rng.random() * field.width, rng.random() * field.height, rng.random() * 360)
+        if not field.robot_is_clear(pose, options.robot_length / 2, options.robot_width / 2, circles):
+            continue
+        if visibility is not None and not visibility.meets_minimum(pose, options.min_visible):
+            continue
+        return Layout(gamepieces=gamepieces, robot_pose=pose)
+    if visibility is not None:
+        return None
+    raise ValueError(f'Layout {index}: could not place the robot pose')
 
 
-def generate_layouts(options: LayoutOptions, geometry: LayoutGeometry, output: Path,
-                     keypoints: LayoutKeypoints | None = None, *, name: str = 'batch') -> Path:
-    name = output_name(name)
+def iter_layouts(options: LayoutOptions, geometry: LayoutGeometry,
+                 keypoints: LayoutKeypoints | None = None) -> Iterator[Layout]:
+    """Lazily sample ``options.count`` layouts, so each can be rendered as soon as it exists."""
     if keypoints is not None:
         for kind in options.kinds:
             keypoints.for_kind(kind)
+    field = _Field(geometry)
+    rng = Random(options.seed)
+    for index in range(1, options.count + 1):
+        yield _sample_layout(index, options, geometry, field, rng, keypoints)
+
+
+def generate_layouts(options: LayoutOptions, geometry: LayoutGeometry, output: Path,
+                     keypoints: LayoutKeypoints | None = None, *, name: str = 'layout') -> Path:
+    name = output_name(name)
     if output.exists() or output.is_symlink():
         raise FileExistsError(f'Output directory already exists: {output}')
     output.parent.mkdir(parents=True, exist_ok=True)
-    field = _Field(geometry)
-    rng = Random(options.seed)
     with TemporaryDirectory(prefix='.layouts-', dir=output.parent) as temporary:
         staging = Path(temporary)
-        for index in range(1, options.num_batches + 1):
-            batch = _sample_batch(index, options, geometry, field, rng, keypoints)
-            (staging / f'{name}-{index:06d}.json').write_text(batch.model_dump_json(indent=2) + '\n')
+        for index, layout in enumerate(iter_layouts(options, geometry, keypoints), start=1):
+            (staging / f'{name}-{index:06d}.json').write_text(layout.model_dump_json(indent=2) + '\n')
         staging.rename(output)
     return output

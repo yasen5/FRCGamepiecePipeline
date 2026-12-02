@@ -147,6 +147,14 @@ def default_calibration() -> Calibration:
             p1=.0033423455589040776, p2=.00036377102345917046))
 
 
+def load_calibration(path: Path) -> Calibration:
+    """Read a frc971/cos camera JSON; acquisition metadata such as fps or serial_id is ignored."""
+    try:
+        return Calibration.model_validate_json(path.read_bytes())
+    except ValueError as error:
+        raise ValueError(f'Invalid camera calibration {path}: {error}') from error
+
+
 class RenderSettings(Record):
     samples_per_pixel: Annotated[int, Field(ge=64, le=1024)] = 256
     path_depth: Annotated[int, Field(ge=1, le=32)] = 8

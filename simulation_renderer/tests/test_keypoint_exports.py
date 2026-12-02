@@ -6,13 +6,14 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 import pytest
+from simulation_renderer.layout_render import render_layouts
 import trimesh
 import yaml
 
 from simulation_renderer.__main__ import main
 from simulation_renderer.camera import camera_pose
 from simulation_renderer.keypoints import KeypointManifest, LayoutKeypoints
-from simulation_renderer.layouts import GamepiecePose, LayoutBatch
+from simulation_renderer.layouts import GamepiecePose, Layout
 from simulation_renderer.model import GamepiecePlacement, Keypoint, Piece, Scene, Vec3, load_scene, scene_json
 from simulation_renderer.renderer import RenderService
 from tests.test_camera import calibration
@@ -64,51 +65,43 @@ def test_export_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         cli('render', '--scene', str(scene_file), '--output', str(missing), '--keypoints')
     assert not missing.exists()
 
-    layouts = tmp_path / 'layouts'
-    layouts.mkdir()
     field = tmp_path / 'field'
     field.mkdir()
     mesh = field / 'model_1.glb'
     trimesh.creation.box(extents=(.2, .2, .2)).export(str(mesh))
-    monkeypatch.setattr('simulation_renderer.batch_render.FIELD_DIR', field)
+    monkeypatch.setattr('simulation_renderer.layout_render.FIELD_DIR', field)
     from simulation_renderer.model import PieceKind, stock_piece
 
     def test_piece(kind: PieceKind, field_dir: str) -> Piece:
         return Piece(name='Cone', path=str(mesh)) if kind == 'cone' else stock_piece(kind, field_dir)
 
-    monkeypatch.setattr('simulation_renderer.batch_render.stock_piece', test_piece)
+    monkeypatch.setattr('simulation_renderer.layout_render.stock_piece', test_piece)
     pose: Vec3 = (3, 3, 0)
     camera = camera_pose(Scene(robot_xy_heading=pose))
     pieces = []
     for depth in (2, 4):
         x, y, z = camera[:3, 3] + depth * camera[:3, 0]
         pieces.append(GamepiecePose(kind='cube', position=(float(x), float(y), float(z)), rotation=(0, 0, 0)))
-    batch = LayoutBatch(gamepieces=pieces, robot_poses=[pose, (3, 3, 180)])
-    (layouts / 'batch-000001.json').write_text(batch.model_dump_json())
     cone = pieces[0].model_copy(update={'kind': 'cone'})
-    validation = LayoutBatch(gamepieces=[cone], robot_poses=[pose])
-    (layouts / 'practice-000002.json').write_text(validation.model_dump_json())
+    sampled = [Layout(gamepieces=pieces, robot_pose=pose), Layout(gamepieces=pieces, robot_pose=(3, 3, 180)),
+               Layout(gamepieces=[cone], robot_pose=pose)]
     definitions = tmp_path / 'landmarks.json'
     output = tmp_path / 'renders'
-    args = ('render-layouts', '--layouts', str(layouts), '--output', str(output), '--keypoints',
-            '--name', 'left', '--dataset-name', 'practice', '--manifest-name', 'projections')
-    with pytest.raises(SystemExit, match='2'):
-        cli(*args)
-    assert not output.exists()
-    definitions.write_text(LayoutKeypoints().model_dump_json())
-    with pytest.raises(SystemExit, match='2'):
-        cli(*args, '--keypoints-file', str(definitions))
+
+    def render(keypoints: LayoutKeypoints | None) -> Path:
+        return render_layouts(sampled, len(sampled), output, keypoints, ('cone', 'cube'), name='left',
+                              dataset_name='practice', manifest_name='projections')
+
+    with pytest.raises(ValueError):
+        render(LayoutKeypoints())
     assert not output.exists()
     center = Keypoint(name='corner', position=(0, 0, 0))
-    definitions.write_text(LayoutKeypoints(cube=[center], cone=[
-        center, Keypoint(name='corner', position=(0, 0, 10)),
-    ]).model_dump_json())
-    cli(*args, '--keypoints-file', str(definitions))
+    render(LayoutKeypoints(cube=[center], cone=[center, Keypoint(name='corner', position=(0, 0, 10))]))
     manifest = KeypointManifest.model_validate_json((output / 'projections.json').read_bytes())
     assert manifest.classes == ['corner']
     first, second, third = manifest.images
     assert [frame.image for frame in manifest.images] == [
-        'images/train/left_0_0.png', 'images/train/left_0_1.png', 'images/val/left_1_0.png',
+        'images/train/left_0.png', 'images/train/left_1.png', 'images/val/left_2.png',
     ]
     assert all((output / frame.image).is_file() for frame in manifest.images)
     assert [point.piece_index for point in first.points] == [0, 1]
@@ -123,7 +116,7 @@ def test_export_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         'kpt_names': {0: ['corner', 'corner'], 1: ['corner', 'unused_2'], 2: ['unused_1', 'unused_2']},
     }
     assert sorted(path.name for path in (output / 'layouts').iterdir()) == [
-        'batch-000001.json', 'practice-000002.json',
+        'layout-000001.json', 'layout-000002.json', 'layout-000003.json',
     ]
     assert Path(load_scene((output / first.image).with_suffix('.json')).pieces[0].path) == mesh
 
