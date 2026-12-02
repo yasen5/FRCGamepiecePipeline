@@ -1,4 +1,4 @@
-"""Ultralytics pose dataset metadata and per-image labels."""
+"""Ultralytics detection dataset metadata, plus per-image box and keypoint labels."""
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -14,12 +14,20 @@ from .model import Piece
 CLASS_IDS: dict[PieceKind, int] = {'cone': 0, 'cube': 1, 'coral': 2}
 
 
-class PoseDataset(TypedDict):
+class DetectDataset(TypedDict):
     train: str
     val: str
     names: dict[int, str]
+
+
+class PoseDataset(DetectDataset):
     kpt_shape: tuple[int, int]
     kpt_names: dict[int, list[str]]
+
+
+def detect_dataset(*, has_val: bool) -> DetectDataset:
+    return DetectDataset(train='images/train', val='images/val' if has_val else 'images/train',
+                         names={class_id: kind for kind, class_id in CLASS_IDS.items()})
 
 
 def pose_dataset(keypoints: LayoutKeypoints | None, *, has_val: bool) -> PoseDataset:
@@ -47,7 +55,8 @@ class PoseInstance:
                             piece.rotation, piece.import_rotation, piece.scale)
         return cls(CLASS_IDS[kind], mesh, landmarks)
 
-    def label(self, projector: ImageProjector, camera: Matrix, slot_count: int) -> str | None:
+    def label(self, projector: ImageProjector, camera: Matrix, slot_count: int) -> tuple[str, str] | None:
+        """Return the ``(box, keypoint)`` rows: 5 columns for detection, and the box plus keypoints for pose."""
         _, pixels = projector.project_unbounded(self.mesh, camera)
         if not pixels.size:
             return None
@@ -60,8 +69,12 @@ class PoseInstance:
         points = np.zeros((slot_count, 3), dtype=np.float64)
         points[indices, :2] = pixels / size
         points[indices, 2] = 2
-        values = np.concatenate([(lo + hi) / 2, hi - lo, points.ravel()])
-        return ' '.join([str(self.class_id), *(f'{value:.9g}' for value in values)])
+        box = np.concatenate([(lo + hi) / 2, hi - lo])
+
+        def row(values: np.ndarray) -> str:
+            return ' '.join([str(self.class_id), *(f'{value:.9g}' for value in values)])
+
+        return row(box), row(np.concatenate([box, points.ravel()]))
 
 
 def write_dataset(path: Path, dataset: PoseDataset) -> None:

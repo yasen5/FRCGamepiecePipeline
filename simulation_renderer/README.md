@@ -126,20 +126,21 @@ To require at least two pieces in the robot camera view, set `min_visible: 2` in
 
 ## Dataset output
 
-The output directory is one Ultralytics YOLO pose dataset. Pass its single root YAML (`dataset.yaml` by default, or `--dataset-name`) as the dataset file when training. Every PNG has a `.txt` label with the same stem under the corresponding `labels` directory. The renderer reserves the last `--val-fraction` of the views (default 0.05, at least one) for validation and puts the earlier ones in training. Because every image has its own layout, the splits never share an arrangement. With a single layout, both YAML entries point to `images/train`.
+The output directory is an Ultralytics YOLO detection dataset: pass its root YAML (`dataset.yaml` by default, or `--dataset-name`) straight to YOLO training. The same run also writes keypoint labels separately under `keypoint_labels/`, with metadata in `<dataset-name>_keypoints.yaml` (`kpt_shape`, `kpt_names`). Every PNG has a `.txt` label with the same stem under the corresponding `labels` directory. The renderer reserves the last `--val-fraction` of the views (default 0.05, at least one) for validation and puts the earlier ones in training. Because every image has its own layout, the splits never share an arrangement. With a single layout, both YAML entries point to `images/train`.
 
 ```text
 dataset/
   dataset.yaml
   images/train/frame_0.png
-  labels/train/frame_0.txt
+  labels/train/frame_0.txt            (boxes only)
+  keypoint_labels/train/frame_0.txt   (boxes + keypoints)
   images/val/frame_49.png
   labels/val/frame_49.txt
 ```
 
 Frame names contain the `--name` prefix (default `frame`), and the zero-based layout index. The renderer saves each layout under `layouts/` and writes a scene JSON sidecar with the same stem beside each PNG. Filename prefixes and stems start with a letter or digit and accept letters, digits, dots, underscores, and hyphens.
 
-Each label row describes one cone (`0`), cube (`1`), or coral (`2`). It contains a normalized box from the projected mesh, clipped to the image, followed by normalized keypoints in the order defined for that piece. Slot counts are fixed across the dataset. Missing slots and off-screen landmarks contain `0 0 0`. In-frame projections use visibility `2`, including projections behind occluders. An image without any labeled pieces has an empty `.txt` file.
+Each label row describes one cone (`0`), cube (`1`), or coral (`2`). Rows in `labels/` contain only the normalized box from the projected mesh, clipped to the image. Rows in `keypoint_labels/` repeat that box, followed by normalized keypoints in the order defined for that piece. Slot counts are fixed across the dataset. Missing slots and off-screen landmarks contain `0 0 0`. In-frame projections use visibility `2`, including projections behind occluders. An image without any labeled pieces has an empty `.txt` file.
 
 ## Keypoint annotations
 

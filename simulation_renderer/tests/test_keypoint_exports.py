@@ -108,9 +108,11 @@ def test_export_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     np.testing.assert_allclose([(point.x, point.y) for point in first.points], [(637.528862, 419.464139)] * 2)
     assert second.points == []
     assert len(third.points) == 1
-    assert list(output.rglob('*.yaml')) == [output / 'practice.yaml']
+    assert sorted(output.rglob('*.yaml')) == [output / 'practice.yaml', output / 'practice_keypoints.yaml']
     dataset: object = yaml.safe_load((output / 'practice.yaml').read_text())
-    assert dataset == {
+    assert dataset == {'train': 'images/train', 'val': 'images/val', 'names': {0: 'cone', 1: 'cube', 2: 'coral'}}
+    pose: object = yaml.safe_load((output / 'practice_keypoints.yaml').read_text())
+    assert pose == {
         'train': 'images/train', 'val': 'images/val', 'names': {0: 'cone', 1: 'cube', 2: 'coral'},
         'kpt_shape': [2, 3],
         'kpt_names': {0: ['corner', 'corner'], 1: ['corner', 'unused_2'], 2: ['unused_1', 'unused_2']},
@@ -123,7 +125,11 @@ def test_export_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     for frame, class_ids in zip(manifest.images, ([1, 1], [], [0]), strict=True):
         image_path = Path(frame.image)
         label_path = output / 'labels' / image_path.relative_to('images').with_suffix('.txt')
+        box_rows = [line.split() for line in label_path.read_text().splitlines()]
+        assert all(len(row) == 5 for row in box_rows)
+        label_path = output / 'keypoint_labels' / image_path.relative_to('images').with_suffix('.txt')
         rows = [[float(value) for value in line.split()] for line in label_path.read_text().splitlines()]
+        assert [r[:5] for r in rows] == [[float(v) for v in r] for r in box_rows]
         assert [row[0] for row in rows] == class_ids
         for row, point in zip(rows, frame.points, strict=True):
             _, x, y, width, height, px, py, visible, unused_x, unused_y, unused_visibility = row

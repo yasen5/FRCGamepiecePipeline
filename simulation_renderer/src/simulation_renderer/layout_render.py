@@ -8,7 +8,7 @@ from .layouts import Layout
 from .model import PIECE_KINDS, Calibration, GamepiecePlacement, Piece, Scene, default_calibration, stock_piece
 from .paths import FIELD_DIR, output_name
 from .renderer import RenderService
-from .yolo import PoseInstance, pose_dataset, write_dataset
+from .yolo import PoseInstance, detect_dataset, pose_dataset, write_dataset
 
 CHECKPOINT_EVERY = 20  # layouts between manifest and dataset YAML rewrites; the manifest grows with every image
 
@@ -35,7 +35,8 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
             keypoints.for_kind(kind)
         classes = sorted({point.name for kind in PIECE_KINDS for point in keypoints.defined(kind) or ()})
     manifest = KeypointManifest(classes=classes, images=[])
-    dataset = pose_dataset(keypoints, has_val=val_count > 0)
+    dataset = detect_dataset(has_val=val_count > 0)
+    pose = pose_dataset(keypoints, has_val=val_count > 0)
     class_ids = {name: index for index, name in enumerate(classes)}
     if calibration is None:
         calibration = default_calibration()
@@ -52,6 +53,8 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
             split = 'val' if index >= total - val_count else 'train'
             labels = output / 'labels' / split
             labels.mkdir(parents=True, exist_ok=True)
+            keypoint_labels = output / 'keypoint_labels' / split
+            keypoint_labels.mkdir(parents=True, exist_ok=True)
             (copied / f'layout-{index + 1:06d}.json').write_text(layout.model_dump_json(indent=2) + '\n')
             pieces: list[Piece] = []
             for item in layout.gamepieces:
@@ -78,11 +81,13 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
                 scene, projector, destination.relative_to(output).as_posix(), class_ids))
             camera = camera_pose(scene)
             rows = [row for instance in instances
-                    if (row := instance.label(projector, camera, dataset['kpt_shape'][0])) is not None]
-            (labels / f'{stem}.txt').write_text(''.join(f'{row}\n' for row in rows), encoding='utf-8')
+                    if (row := instance.label(projector, camera, pose['kpt_shape'][0])) is not None]
+            (labels / f'{stem}.txt').write_text(''.join(f'{box}\n' for box, _ in rows), encoding='utf-8')
+            (keypoint_labels / f'{stem}.txt').write_text(''.join(f'{kpts}\n' for _, kpts in rows), encoding='utf-8')
             if (index + 1) % CHECKPOINT_EVERY == 0 or index + 1 == total:
                 manifest.write(output / f'{manifest_name}.json')
                 write_dataset(output / f'{dataset_name}.yaml', dataset)
+                write_dataset(output / f'{dataset_name}_keypoints.yaml', pose)
                 print(f'layout {index + 1}/{total} done', flush=True)
     finally:
         service.executor.shutdown()
