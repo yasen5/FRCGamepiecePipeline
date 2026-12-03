@@ -46,7 +46,7 @@ def test_export_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     for distorted in (False, True):
         scene.distortion = distorted
         scene_file.write_text(scene_json(scene, scene_file))
-        cli('render', '--scene', str(scene_file), '--output', str(tmp_path / 'single.png'), '--keypoints')
+        cli('render', '--scene', str(scene_file), '--output', str(tmp_path / 'single.png'))
         single = KeypointManifest.model_validate_json((tmp_path / 'single.keypoints.json').read_bytes())
         image, = single.images
         assert image.image == 'single.png'
@@ -62,7 +62,7 @@ def test_export_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     scene_file.write_text(scene_json(scene, scene_file))
     missing = tmp_path / 'missing.png'
     with pytest.raises(SystemExit, match='2'):
-        cli('render', '--scene', str(scene_file), '--output', str(missing), '--keypoints')
+        cli('render', '--scene', str(scene_file), '--output', str(missing))
     assert not missing.exists()
 
     field = tmp_path / 'field'

@@ -4,13 +4,26 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, ValidationError
+import yaml
 
 from .camera import ImageProjector, Matrix, camera_pose, piece_transform
-from .interaction import vertices
 from .model import Keypoint, PieceKind, Record, Scene, Vec3, stock_gamepiece_paths
+from .paths import ASSETS_CONFIG_PATH
 
 Landmarks = Annotated[list[Keypoint], Field(min_length=1)]
+
+
+class AssetEntry(Record):
+    """One gamepiece kind in assets.yaml: its GLB link and landmarks."""
+    model: str | None = None  # only read from the default file, see paths.py
+    keypoints: Landmarks | None = None
+
+
+class AssetsFile(Record):
+    cone: AssetEntry | None = None
+    cube: AssetEntry | None = None
+    coral: AssetEntry | None = None
 
 
 class LayoutKeypoints(Record):
@@ -20,6 +33,16 @@ class LayoutKeypoints(Record):
 
     def defined(self, kind: PieceKind) -> list[Keypoint] | None:
         return self.cone if kind == 'cone' else self.cube if kind == 'cube' else self.coral
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> 'LayoutKeypoints':
+        """Read landmark definitions from YAML (or JSON); None reads the shipped configs/assets.yaml."""
+        path = ASSETS_CONFIG_PATH if path is None else path
+        try:
+            assets = AssetsFile.model_validate(yaml.safe_load(path.read_text(encoding='utf-8')))
+        except (yaml.YAMLError, ValidationError) as error:
+            raise ValueError(f'Invalid keypoint definitions {path}: {error}') from error
+        return cls(**{kind: entry.keypoints for kind, entry in assets if entry is not None})
 
     def for_kind(self, kind: PieceKind) -> list[Keypoint]:
         points = self.defined(kind)
@@ -70,7 +93,7 @@ class SceneLandmarks:
     labels: list[tuple[int, str]]
 
     @classmethod
-    def from_scene(cls, scene: Scene, named: bool) -> 'SceneLandmarks':
+    def from_scene(cls, scene: Scene) -> 'SceneLandmarks':
         stock = stock_gamepiece_paths(scene.field_dir)
         arrays: list[Matrix] = []
         labels: list[tuple[int, str]] = []
@@ -78,13 +101,9 @@ class SceneLandmarks:
             path = Path(piece.path)
             if piece.gamepiece is None and path.resolve() not in stock:
                 continue
-            if named:
-                points = piece.keypoints
-                if not points:
-                    raise ValueError(f'Missing keypoint definitions for scene piece {index} ({piece.name})')
-            else:
-                center = mesh_center(vertices(str(path.resolve()), path.stat().st_mtime_ns))
-                points = [Keypoint(name='center', position=center)]
+            points = piece.keypoints
+            if not points:
+                raise ValueError(f'Missing keypoint definitions for scene piece {index} ({piece.name})')
             arrays.append(world_points([point.position for point in points], piece.position,
                                        piece.rotation, piece.import_rotation, piece.scale))
             labels.extend((index, point.name) for point in points)

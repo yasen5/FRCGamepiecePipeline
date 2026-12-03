@@ -15,7 +15,7 @@ from .camera import transform
 from .field import FieldConfig
 from .keypoints import LayoutKeypoints, mesh_center, world_points
 from .model import CUBE_IMPORT_ROTATION, PIECE_KINDS, Calibration, PieceKind, Record, Vec3, stock_piece
-from .paths import CONE_PATH, CORAL_PATH, FIELD_DIR, output_name
+from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, output_name
 from .visibility import Bounds3D, LeftCameraVisibility, SightTarget
 
 BoundsXY = tuple[float, float, float, float]
@@ -147,7 +147,7 @@ def load_geometry(cache_dir: Path, field_dir: Path = FIELD_DIR,
                   cone_path: Path = CONE_PATH, coral_path: Path = CORAL_PATH) -> LayoutGeometry:
     config = field_dir / 'config.json'
     field = field_dir / 'model.glb'
-    meshes: dict[PieceKind, Path] = {'cone': cone_path, 'cube': field_dir / 'model_1.glb', 'coral': coral_path}
+    meshes: dict[PieceKind, Path] = {'cone': cone_path, 'cube': field_dir / CUBE_PATH.name, 'coral': coral_path}
     key = sha256(b'layout-geometry-v4')
     for asset in (config, field, *meshes.values()):
         info = asset.stat()

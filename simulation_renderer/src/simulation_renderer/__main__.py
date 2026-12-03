@@ -14,17 +14,15 @@ if TYPE_CHECKING:
     from .keypoints import LayoutKeypoints
 
 
-def _layout_keypoints(named: bool, path: Path | None) -> LayoutKeypoints | None:
-    if named != (path is not None):
-        raise ValueError('--keypoints and --keypoints-file must be used together')
-    if path is None:
+def _layout_keypoints(no_keypoints: bool, path: Path | None) -> LayoutKeypoints | None:
+    """Load the landmark definitions (default configs/assets.yaml); None when keypoints are disabled."""
+    if no_keypoints:
+        if path is not None:
+            raise ValueError('--no-keypoints cannot be combined with --keypoints-file')
         return None
     from .keypoints import LayoutKeypoints
 
-    try:
-        return LayoutKeypoints.model_validate_json(path.read_bytes())
-    except ValueError as error:
-        raise ValueError(f'Invalid keypoint definitions {path}: {error}') from error
+    return LayoutKeypoints.load(path)
 
 
 def _calibration(path: Path | None) -> Calibration | None:
@@ -65,7 +63,8 @@ def main() -> None:
     render = commands.add_parser('render', help='Render one scene')
     render.add_argument('--scene', type=Path)
     render.add_argument('--output', type=Path, help='Output PNG (default: render.png under runtime)')
-    render.add_argument('--keypoints', action='store_true', help='Use gamepiece landmarks from the scene JSON')
+    render.add_argument('--no-keypoints', '--no_keypoints', action='store_true',
+                        help='Skip keypoints and the keypoint manifest; otherwise every gamepiece in the scene JSON must define landmarks')
     generate = commands.add_parser('generate', help='Sample random layouts and render one labeled image per layout')
     generate.add_argument('--config', type=Path, help='YAML overriding the generate defaults, e.g. min_visible')
     generate.add_argument('--count', type=int, help='Number of rendered views')
@@ -86,8 +85,12 @@ def main() -> None:
     generate.add_argument('--manifest-name', help='Filename stem for the keypoint JSON manifest')
     generate.add_argument('--val-fraction', type=float,
                           help='Fraction of views, taken from the end, written to the val split')
-    generate.add_argument('--keypoints', action='store_true', help='Use named landmarks instead of mesh centers')
-    generate.add_argument('--keypoints-file', type=Path, help='JSON with cone and cube landmark definitions')
+    generate.add_argument('--no-keypoints', '--no_keypoints', action='store_true',
+                          help='Ignore keypoints entirely: write only boxes and the detection dataset')
+    generate.add_argument('--keypoints-file', type=Path,
+                          help='YAML/JSON landmark definitions overriding configs/assets.yaml')
+    generate.add_argument('--validation', action='store_true',
+                          help='Also write copies of the images with boxes and keypoints drawn under validation/')
     generate.add_argument('--calibration', type=Path,
                           help='frc971/cos camera JSON for the robot camera (default: the left AprilTag camera)')
     for name, command in commands.choices.items():
@@ -104,7 +107,7 @@ def main() -> None:
         from .model import PIECE_KINDS, PieceKind
 
         try:
-            keypoints = _layout_keypoints(args.keypoints, args.keypoints_file)
+            keypoints = _layout_keypoints(args.no_keypoints, args.keypoints_file)
             requested: list[str] = [kind.strip() for kind in args.kinds.split(',') if kind.strip()]
             kinds: tuple[PieceKind, ...] = tuple(kind for kind in PIECE_KINDS if kind in requested)
             if unknown := set(requested) - set(kinds):
@@ -120,7 +123,7 @@ def main() -> None:
             layouts = iter_layouts(options, load_geometry(runtime), keypoints)
             print(render_layouts(layouts, options.count, destination, keypoints, kinds, name=args.name,
                                  dataset_name=args.dataset_name, manifest_name=args.manifest_name,
-                                 calibration=calibration, val_fraction=args.val_fraction))
+                                 calibration=calibration, val_fraction=args.val_fraction, validation=args.validation))
         except (OSError, ValueError, RuntimeError) as error:
             generate.error(str(error))
         return
@@ -140,17 +143,20 @@ def main() -> None:
             calibration = state.calibration
             if calibration is None:
                 raise ValueError('Load a combined camera JSON to render the robot camera')
-            landmarks = SceneLandmarks.from_scene(state, named=args.keypoints)
-            classes = sorted({name for _, name in landmarks.labels}) if args.keypoints else ['center']
-            image = landmarks.annotate(state, ImageProjector(calibration, state.distortion), destination.name,
-                                       {name: index for index, name in enumerate(classes)})
-            manifest = KeypointManifest(classes=classes, images=[image])
+            manifest: KeypointManifest | None = None
+            if not args.no_keypoints:
+                landmarks = SceneLandmarks.from_scene(state)
+                classes = sorted({name for _, name in landmarks.labels})
+                image = landmarks.annotate(state, ImageProjector(calibration, state.distortion), destination.name,
+                                           {name: index for index, name in enumerate(classes)})
+                manifest = KeypointManifest(classes=classes, images=[image])
             service = RenderService()
             try:
                 service.executor.submit(service.export, state, destination).result()
             finally:
                 service.executor.shutdown()
-            manifest.write(destination.with_suffix('.keypoints.json'))
+            if manifest is not None:
+                manifest.write(destination.with_suffix('.keypoints.json'))
             print(destination)
         except (OSError, ValueError, RuntimeError) as error:
             render.error(str(error))

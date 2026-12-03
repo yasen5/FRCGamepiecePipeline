@@ -8,7 +8,8 @@ from .layouts import Layout
 from .model import PIECE_KINDS, Calibration, GamepiecePlacement, Piece, Scene, default_calibration, stock_piece
 from .paths import FIELD_DIR, output_name
 from .renderer import RenderService
-from .yolo import PoseInstance, detect_dataset, pose_dataset, write_dataset
+from .validation import draw_labels
+from .yolo import PoseDataset, PoseInstance, detect_dataset, pose_dataset, write_dataset
 
 CHECKPOINT_EVERY = 20  # layouts between manifest and dataset YAML rewrites; the manifest grows with every image
 
@@ -16,8 +17,11 @@ CHECKPOINT_EVERY = 20  # layouts between manifest and dataset YAML rewrites; the
 def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoints: LayoutKeypoints | None = None,
                    kinds: Sequence[PieceKind] = PIECE_KINDS, *, name: str = 'frame', dataset_name: str = 'dataset',
                    manifest_name: str = 'keypoints', calibration: Calibration | None = None,
-                   val_fraction: float = .05) -> Path:
-    """Render ``total`` layouts as they are produced. The last ``val_fraction`` of them form the val split."""
+                   val_fraction: float = .05, validation: bool = False) -> Path:
+    """Render ``total`` layouts as they are produced. The last ``val_fraction`` of them form the val split.
+
+    ``keypoints=None`` disables keypoints entirely: only images, boxes and the detection dataset are written.
+    """
     if not 0 <= val_fraction < 1:
         raise ValueError('Validation fraction must be in [0, 1)')
     if total < 1:
@@ -29,15 +33,17 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
     if total > 1 and val_fraction > 0:
         val_count = min(total - 1, max(1, round(total * val_fraction)))
 
-    classes = ['center']
+    manifest: KeypointManifest | None = None
+    pose: PoseDataset | None = None
+    class_ids: dict[str, int] = {}
     if keypoints is not None:
         for kind in kinds:
             keypoints.for_kind(kind)
         classes = sorted({point.name for kind in PIECE_KINDS for point in keypoints.defined(kind) or ()})
-    manifest = KeypointManifest(classes=classes, images=[])
+        manifest = KeypointManifest(classes=classes, images=[])
+        pose = pose_dataset(keypoints, has_val=val_count > 0)
+        class_ids = {name: index for index, name in enumerate(classes)}
     dataset = detect_dataset(has_val=val_count > 0)
-    pose = pose_dataset(keypoints, has_val=val_count > 0)
-    class_ids = {name: index for index, name in enumerate(classes)}
     if calibration is None:
         calibration = default_calibration()
     projector = ImageProjector(calibration, distorted=True)
@@ -53,8 +59,8 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
             split = 'val' if index >= total - val_count else 'train'
             labels = output / 'labels' / split
             labels.mkdir(parents=True, exist_ok=True)
-            keypoint_labels = output / 'keypoint_labels' / split
-            keypoint_labels.mkdir(parents=True, exist_ok=True)
+            if keypoints is not None:
+                (output / 'keypoint_labels' / split).mkdir(parents=True, exist_ok=True)
             (copied / f'layout-{index + 1:06d}.json').write_text(layout.model_dump_json(indent=2) + '\n')
             pieces: list[Piece] = []
             for item in layout.gamepieces:
@@ -67,27 +73,38 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
                     piece.keypoints = keypoints.for_kind(item.kind)
                 pieces.append(piece)
             scene = Scene(calibration=calibration, pieces=pieces, robot_xy_heading=layout.robot_pose)
-            landmarks = SceneLandmarks.from_scene(scene, named=keypoints is not None)
+            landmarks = SceneLandmarks.from_scene(scene) if keypoints is not None else None
             instances: list[PoseInstance] = []
             offset = 0
             for item, piece in zip(layout.gamepieces, pieces, strict=True):
-                end = offset + (len(piece.keypoints) if keypoints is not None else 1)
+                if landmarks is None:
+                    instances.append(PoseInstance.from_piece(item.kind, piece, None))
+                    continue
+                end = offset + len(piece.keypoints)
                 instances.append(PoseInstance.from_piece(item.kind, piece, landmarks.points[offset:end]))
                 offset = end
             stem = f'{name}_{index}'
             destination = output / 'images' / split / f'{stem}.png'
             service.executor.submit(service.export, scene, destination).result()
-            manifest.images.append(landmarks.annotate(
-                scene, projector, destination.relative_to(output).as_posix(), class_ids))
+            if manifest is not None and landmarks is not None:
+                manifest.images.append(landmarks.annotate(
+                    scene, projector, destination.relative_to(output).as_posix(), class_ids))
             camera = camera_pose(scene)
+            slot_count = None if pose is None else pose['kpt_shape'][0]
             rows = [row for instance in instances
-                    if (row := instance.label(projector, camera, pose['kpt_shape'][0])) is not None]
+                    if (row := instance.label(projector, camera, slot_count)) is not None]
             (labels / f'{stem}.txt').write_text(''.join(f'{box}\n' for box, _ in rows), encoding='utf-8')
-            (keypoint_labels / f'{stem}.txt').write_text(''.join(f'{kpts}\n' for _, kpts in rows), encoding='utf-8')
+            if pose is not None:
+                (output / 'keypoint_labels' / split / f'{stem}.txt').write_text(
+                    ''.join(f'{kpts}\n' for _, kpts in rows), encoding='utf-8')
+            if validation:
+                draw_labels(destination, [kpts if kpts is not None else box for box, kpts in rows],
+                            output / 'validation' / split / destination.name)
             if (index + 1) % CHECKPOINT_EVERY == 0 or index + 1 == total:
-                manifest.write(output / f'{manifest_name}.json')
                 write_dataset(output / f'{dataset_name}.yaml', dataset)
-                write_dataset(output / f'{dataset_name}_keypoints.yaml', pose)
+                if manifest is not None and pose is not None:
+                    manifest.write(output / f'{manifest_name}.json')
+                    write_dataset(output / f'{dataset_name}_keypoints.yaml', pose)
                 print(f'layout {index + 1}/{total} done', flush=True)
     finally:
         service.executor.shutdown()

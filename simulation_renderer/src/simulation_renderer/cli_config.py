@@ -26,7 +26,7 @@ class ViewDefaults(_Section):
 class RenderDefaults(_Section):
     scene: Path | None
     output: Path | None
-    keypoints: bool
+    no_keypoints: bool
 
 
 class GenerateDefaults(_Section):
@@ -44,8 +44,9 @@ class GenerateDefaults(_Section):
     dataset_name: str
     manifest_name: str
     val_fraction: float
-    keypoints: bool
+    no_keypoints: bool
     keypoints_file: Path | None
+    validation: bool
     calibration: Path | None
 
 

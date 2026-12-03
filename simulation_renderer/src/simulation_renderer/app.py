@@ -14,7 +14,7 @@ from nicegui import events, ui
 from PIL import Image
 
 from .model import Calibration, Light, Piece, Scene, GamepiecePlacement, default_cone, default_coral, default_cube, load_scene, scene_json
-from .paths import RUNTIME_DIR, output_name
+from .paths import CUBE_PATH, RUNTIME_DIR, output_name
 from .renderer import RenderService
 from .interaction import place
 
@@ -218,7 +218,7 @@ def launch(state: Scene, host: str, port: int) -> None:
                     if Path(path).suffix.lower() not in {'.glb', '.stl'} or not Path(path).is_file():
                         ui.notify('Choose an existing GLB or STL', type='negative')
                         return
-                    state.pieces.append(Piece(name=Path(path).stem, path=path, import_rotation=rotation, gamepiece=GamepiecePlacement() if Path(path).name == 'model_1.glb' else None))
+                    state.pieces.append(Piece(name=Path(path).stem, path=path, import_rotation=rotation, gamepiece=GamepiecePlacement() if Path(path).name == CUBE_PATH.name else None))
                     selected = len(state.pieces)-1
                     objects.refresh()
                     dirty()
@@ -234,7 +234,7 @@ def launch(state: Scene, host: str, port: int) -> None:
                 with ui.row():
                     ui.button('Add cone', on_click=lambda: add_stock(default_cone()))
                     ui.button('Add coral', on_click=lambda: add_stock(default_coral()))
-                    ui.button('Add cube', on_click=lambda: add(str(Path(state.field_dir)/'model_1.glb'), (90, 0, 0)))
+                    ui.button('Add cube', on_click=lambda: add(str(Path(state.field_dir)/CUBE_PATH.name), (90, 0, 0)))
 
                 @ui.refreshable
                 def robot() -> None:

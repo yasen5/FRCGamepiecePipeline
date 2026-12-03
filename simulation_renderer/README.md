@@ -146,39 +146,13 @@ Each label row describes one cone (`0`), cube (`1`), or coral (`2`). Rows in `la
 
 `generate` also writes one `keypoints.json` at the root of the output directory. Use `--manifest-name` to change its stem. Standalone `render` writes `<image-stem>.keypoints.json` beside the image. The versioned manifest lists the landmark names in `classes` and one record per frame in `images`. Each frame has a relative `image` path, `width`, `height`, and a `points` list. Each point has a zero-based `class_id` into `classes`, a zero-based `piece_index` into the scene sidecar's `pieces` array, and fractional pixel coordinates `x`, `y` measured from the upper-left. The manifest includes in-frame projections of occluded points. A frame with no in-frame points has an empty list.
 
-By default each piece has one landmark named `center`. To use named landmarks, save the following example as `../runtime/landmarks.json` and pass it with `--keypoints-file`. Positions are in asset-local meters after applying any mesh node transforms and before applying the scene's scale, import rotation, or field pose. The cone's `top` is the center of its chopped tip. Each rounded corner is represented by a mesh point. The two coral `end` points are the centers of the pipe's end circles on its axis; standing upright, they are the bottom and top centers. Include only the kinds you generate: a coral-only run needs just `coral`.
-
-```json
-{
-  "cone": [
-    {"name": "top", "position": [0, 0, -0.31273749]},
-    {"name": "corner", "position": [0.0984622, 0.0980155, 0.0127]},
-    {"name": "corner", "position": [0.0984622, -0.0980155, 0.0127]},
-    {"name": "corner", "position": [-0.0984622, -0.0980155, 0.0127]},
-    {"name": "corner", "position": [-0.0984622, 0.0980155, 0.0127]}
-  ],
-  "cube": [
-    {"name": "corner", "position": [-0.09181478, -0.08889998, -0.09123633]},
-    {"name": "corner", "position": [-0.09123633, -0.08889998, 0.09181478]},
-    {"name": "corner", "position": [-0.09181478, 0.08889998, -0.09123633]},
-    {"name": "corner", "position": [-0.09123633, 0.08889998, 0.09181478]},
-    {"name": "corner", "position": [0.09123633, -0.08889998, -0.09181478]},
-    {"name": "corner", "position": [0.09181478, -0.08889998, 0.09123633]},
-    {"name": "corner", "position": [0.09123633, 0.08889998, -0.09181478]},
-    {"name": "corner", "position": [0.09181478, 0.08889998, 0.09123633]}
-  ],
-  "coral": [
-    {"name": "end", "position": [0, 0, 0]},
-    {"name": "end", "position": [0.30162501, 0, 0]}
-  ]
-}
-```
+Landmarks are required. Each gamepiece kind's GLB (`model`, relative to this directory) and every named landmark (`keypoints`) live in `configs/assets.yaml`, which `generate` loads by default; pass `--keypoints-file` (same layout, YAML or JSON; only its `keypoints` are read) to override the landmarks, and `render` refuses a scene whose gamepieces lack `keypoints`. Pass `--no-keypoints` to ignore keypoints entirely: only images, boxes (`labels/`) and the detection dataset YAML are written, with no `keypoint_labels/`, pose dataset YAML or keypoint manifest. It cannot be combined with `--keypoints-file`. Positions are in asset-local meters after applying any mesh node transforms and before applying the scene's scale, import rotation, or field pose. The cone's `top` is the center of its chopped tip. Each rounded corner is represented by a mesh point. The two coral `end` points are the centers of the pipe's end circles on its axis; standing upright, they are the bottom and top centers. The file must define every kind you generate: a coral-only run needs just `coral`.
 
 ```sh
-./.venv/bin/python -m simulation_renderer generate --count 50 --keypoints --keypoints-file ../runtime/landmarks.json
+./.venv/bin/python -m simulation_renderer generate --count 50
 ```
 
-With these definitions, three cone points, five cube points, or both coral ends must pass the visibility check for the piece to count. For standalone rendering, put the corresponding landmark list in each gamepiece's `keypoints` field in the scene JSON, then pass `--keypoints` to `render`.
+With these definitions, three cone points, five cube points, or both coral ends must pass the visibility check for the piece to count. For standalone rendering, put the corresponding landmark list in each gamepiece's `keypoints` field in the scene JSON, then run `render` (add `--no-keypoints` to ignore them).
 
 ## Validation
 

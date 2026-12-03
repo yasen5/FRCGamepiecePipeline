@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
 
-from .paths import CONE_PATH, CORAL_PATH, FIELD_DIR, resolve_scene_asset
+from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, resolve_scene_asset
 
 Vec3 = tuple[float, float, float]
 PieceKind = Literal['cone', 'cube', 'coral']
@@ -95,7 +95,7 @@ class Piece(Record):
 def stock_gamepiece_paths(field_dir: str) -> set[Path]:
     root = Path(field_dir)
     return {CONE_PATH.resolve(), CORAL_PATH.resolve(), (root / 'model_0.glb').resolve(),
-            (root / 'model_1.glb').resolve()}
+            (root / CUBE_PATH.name).resolve()}
 
 
 def default_cone() -> Piece:
@@ -105,7 +105,7 @@ def default_cone() -> Piece:
 
 
 def default_cube(field_dir: str = str(FIELD_DIR)) -> Piece:
-    return Piece(name='Cube', path=str(Path(field_dir) / 'model_1.glb'),
+    return Piece(name='Cube', path=str(Path(field_dir) / CUBE_PATH.name),
                  import_rotation=CUBE_IMPORT_ROTATION, gamepiece=GamepiecePlacement())
 
 

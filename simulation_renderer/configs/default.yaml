@@ -12,7 +12,7 @@ view:
 render:
   scene: null # (path, optional) scene JSON to render; null renders an empty scene
   output: null # (path, optional) output PNG; null writes ../runtime/render.png
-  keypoints: false # (bool) use gamepiece landmarks from the scene JSON
+  no_keypoints: false # (bool) skip keypoints and the keypoint manifest; false requires every scene gamepiece to define landmarks
 
 generate:
   count: 1 # (int) number of rendered views; each has its own gamepiece arrangement and one robot pose
@@ -29,6 +29,7 @@ generate:
   dataset_name: dataset # (str) filename stem for the dataset YAML
   manifest_name: keypoints # (str) filename stem for the keypoint JSON manifest
   val_fraction: 0.05 # (float) fraction of views, taken from the end, written to the val split (at least one when there are 2+ views)
-  keypoints: false # (bool) use named landmarks instead of mesh centers
-  keypoints_file: null # (path, optional) JSON with landmark definitions; required with keypoints
+  no_keypoints: false # (bool) ignore keypoints entirely: write only boxes and the detection dataset
+  keypoints_file: null # (path, optional) YAML/JSON in the assets.yaml layout overriding its keypoints; null uses configs/assets.yaml; forbidden with no_keypoints
+  validation: false # (bool) also write images with boxes and keypoints drawn under validation/<split>/
   calibration: null # (path, optional) frc971/cos camera JSON, e.g. configs/cameras/gamepiece.json; null is the left AprilTag camera
