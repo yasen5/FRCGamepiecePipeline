@@ -4,13 +4,8 @@
 # another YAML with the same layout on top of this file; it only needs the keys it changes.
 # Relative paths are resolved from the current working directory, as on the command line.
 
-view:
-  scene: null # (path, optional) scene JSON to open; null starts an empty scene
-  host: 127.0.0.1 # (str) address the browser viewer binds to
-  port: 8080 # (int) port the browser viewer binds to
-
 render:
-  scene: null # (path, optional) scene JSON to render; null renders an empty scene
+  scene: null # (path, optional) scene JSON to render; null renders the default scene
   output: null # (path, optional) output PNG; null writes ../runtime/render.png
   no_keypoints: false # (bool) skip keypoints and the keypoint manifest; false requires every scene gamepiece to define landmarks
 
@@ -33,3 +28,8 @@ generate:
   keypoints_file: null # (path, optional) YAML/JSON in the assets.yaml layout overriding its keypoints; null uses configs/assets.yaml; forbidden with no_keypoints
   validation: false # (bool) also write images with boxes and keypoints drawn under validation/<split>/
   calibration: null # (path, optional) frc971/cos camera JSON, e.g. configs/cameras/gamepiece.json; null is the left AprilTag camera
+  field_appearance: stock # stock, varied, or one of plywood, terracotta, teal, olive, blue, plum
+  samples_per_pixel: 256 # ray-tracing samples per pixel (64–1024)
+  plywood_probability: 1.0 # fraction of views eligible for the selected plywood wall treatment
+  camera_effects: false # seeded blur, sensor noise and lamp streaks in camera images
+  camera_effect_ranges: {} # optional per-effect [min, max] overrides for dataset sampling
