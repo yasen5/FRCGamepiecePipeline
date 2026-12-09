@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+from torch.nn import functional as F
 
 EMA_NEW_WEIGHT = 0.1  # literature weight, maybe do 0.01?
 BATCHNORM_EPSILON = 1e-5
@@ -30,33 +31,17 @@ class BatchNorm(nn.Module):
         self.register_buffer("var_ema", torch.ones(shape))
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        stats_dtype = torch.promote_types(input.dtype, self.mu_ema.dtype)
-        if stats_dtype in (torch.float16, torch.bfloat16):
-            stats_dtype = torch.float32
-        x = input.to(dtype=stats_dtype)
-
-        if self.training:
-            sample_count = input.shape[0] * input.shape[2] * input.shape[3]
-
-            var, mean = torch.var_mean(x, dim=(0, 2, 3), correction=0, keepdim=True)
-            with torch.no_grad():
-                sample_var = var * (sample_count / (sample_count - 1))
-                self.mu_ema.lerp_(mean.to(dtype=self.mu_ema.dtype), EMA_NEW_WEIGHT)
-                self.var_ema.lerp_(
-                    sample_var.to(dtype=self.var_ema.dtype), EMA_NEW_WEIGHT
-                )
-        else:
-            mean = self.mu_ema
-            var = self.var_ema
-
-        normalized = (x - mean) * torch.rsqrt(
-            var.to(dtype=stats_dtype) + BATCHNORM_EPSILON
+        # Keep the original parameter and buffer shapes for saved checkpoints.
+        return F.batch_norm(
+            input, self.mu_ema.flatten(), self.var_ema.flatten(),
+            self.gamma.flatten(), self.beta.flatten(), self.training,
+            EMA_NEW_WEIGHT, BATCHNORM_EPSILON,
         )
-        return (normalized * self.gamma + self.beta).to(dtype=input.dtype)
 
 
 class DoubleConv(nn.Module):
-    def __init__(self, in_channels, out_channels, kernel_size=3, padding=1, stride=1):
+    def __init__(self, in_channels: int, out_channels: int, kernel_size: int = 3,
+                 padding: int = 1, stride: int = 1) -> None:
         super().__init__()
         self.conv1 = nn.Conv2d(
             in_channels=in_channels,
@@ -76,7 +61,7 @@ class DoubleConv(nn.Module):
         )
         self.norm2 = BatchNorm(out_channels)
 
-    def forward(self, input):
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
         x = self.conv1(input)
         x = self.norm1(x)
         x = self.relu(x)
@@ -86,26 +71,26 @@ class DoubleConv(nn.Module):
 
 
 class EncoderBlock(nn.Module):
-    def __init__(self, in_channels, out_channels):
+    def __init__(self, in_channels: int, out_channels: int) -> None:
         super().__init__()
         self.conv = DoubleConv(in_channels, out_channels)
         self.maxpool = nn.MaxPool2d(kernel_size=2, stride=2, padding=0)
 
-    def forward(self, input):
+    def forward(self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         skip = self.conv(input)
         x = self.maxpool(skip)
         return x, skip
 
 
 class DecoderBlock(nn.Module):
-    def __init__(self, in_channels, out_channels):
+    def __init__(self, in_channels: int, out_channels: int) -> None:
         super().__init__()
         self.upsample = nn.ConvTranspose2d(
             in_channels, out_channels, kernel_size=2, stride=2
         )
         self.conv = DoubleConv(in_channels, out_channels)
 
-    def forward(self, prev_activation, skip):
+    def forward(self, prev_activation: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
         x = torch.cat((self.upsample(prev_activation), skip), dim=1)
         x = self.conv(x)
         return x
@@ -114,11 +99,11 @@ class DecoderBlock(nn.Module):
 class UNet(nn.Module):
     def __init__(
         self,
-        conf_threshold=0.6,
-        starting_channels=32,
-        encoder_depth=4,
-        final_maxpool_resolution=5,
-    ):
+        conf_threshold: float = 0.6,
+        starting_channels: int = 32,
+        encoder_depth: int = 4,
+        final_maxpool_resolution: int = 5,
+    ) -> None:
         super().__init__()
         channels = [(starting_channels * (2**i)) for i in range(encoder_depth)]
         encoder_channels = [3] + channels
@@ -146,8 +131,8 @@ class UNet(nn.Module):
             if module is not self.conv_head:
                 _initialize_he(module)
 
-    def forward_heatmap(self, image: torch.Tensor) -> torch.Tensor:
-        encoder_skip_outputs = []
+    def forward_logits(self, image: torch.Tensor) -> torch.Tensor:
+        encoder_skip_outputs: list[torch.Tensor] = []
         x = image
         for layer in self.encoder:
             x, skip = layer(x)
@@ -155,7 +140,10 @@ class UNet(nn.Module):
         x = self.bottleneck(x)
         for layer in self.decoder:
             x = layer(x, encoder_skip_outputs.pop())
-        return torch.sigmoid(self.conv_head(x))
+        return self.conv_head(x)
+
+    def forward_heatmap(self, image: torch.Tensor) -> torch.Tensor:
+        return torch.sigmoid(self.forward_logits(image))
 
     def forward(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         logits = self.forward_heatmap(image)
