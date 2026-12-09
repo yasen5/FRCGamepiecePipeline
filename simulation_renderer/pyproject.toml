@@ -22,6 +22,6 @@ include = ["simulation_renderer*"]
 [tool.pyright]
 include = ["src", "tests", "../training"]
 # Directly executable training and diagnostic scripts import sibling modules.
-extraPaths = ["../training", "../training/diagnostics"]
+extraPaths = ["src", "../training", "../training/diagnostics"]
 typeCheckingMode = "basic"
 pythonVersion = "3.11"

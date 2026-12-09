@@ -95,7 +95,7 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
             effects_seed = camera_rng.getrandbits(32) if camera_effects else None
             effects = None if effects_seed is None else sample_camera_effects(effects_seed, ranges)
             scene = Scene(calibration=calibration, pieces=pieces, robot_xy_heading=layout.robot_pose,
-                          field_appearance=appearance, render_settings=render_settings,
+                          other_robots=layout.other_robots, field_appearance=appearance, render_settings=render_settings,
                           camera_effects_seed=effects_seed, camera_effects=effects)
             landmarks = SceneLandmarks.from_scene(scene) if keypoints is not None else None
             instances: list[PoseInstance] = []

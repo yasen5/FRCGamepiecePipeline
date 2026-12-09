@@ -18,6 +18,7 @@ from .field import FieldConfig
 from .field_textures import apply_field_textures
 from .model import GamepiecePlacement, Scene, SurfaceMaterial, Vec3, scene_json, stock_gamepiece_paths
 from .paths import RUNTIME_DIR
+from .robots import bumper_path, model_path
 
 
 class Renderer:
@@ -94,6 +95,11 @@ class Renderer:
             self.add_mesh(path, piece_transform(piece.position, piece.rotation, piece.import_rotation), piece.scale,
                           piece.color if path.suffix.lower() == '.stl' else None, matte=matte,
                           surface=piece.material)
+        for robot in state.other_robots:
+            x, y, heading = robot.pose
+            pose = piece_transform((x, y, 0), (0, 0, heading), (90, 0, 0))
+            self.add_mesh(model_path(robot.model), pose, 1, None)
+            self.add_mesh(bumper_path(robot), pose, 1, None)
         self.scene.set_ambient_light(state.ambient)
         for light in state.lights:
             if light.kind != 'point' and np.linalg.norm(light.direction) < 1e-8:

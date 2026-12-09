@@ -11,6 +11,8 @@ from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, resolve_scene_as
 
 Vec3 = tuple[float, float, float]
 PieceKind = Literal['cone', 'cube', 'coral']
+Alliance = Literal['red', 'blue']
+RobotModel = Literal['redundancy-190', 'relay-3005', 'spectre-2910', 'subzero-1778', 'taiyaki-5940', 'wisp-422']
 PIECE_KINDS: tuple[PieceKind, ...] = ('cone', 'cube', 'coral')
 TexturedAppearance = Literal['plywood', 'terracotta', 'teal', 'olive', 'blue', 'plum']
 FieldAppearance = Literal['stock'] | TexturedAppearance
@@ -23,6 +25,13 @@ UnitFloat = Annotated[float, Field(ge=0, le=1)]
 
 class Record(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid", validate_assignment=True)
+
+
+class OtherRobot(Record):
+    model: RobotModel
+    pose: Vec3  # field X and Y in meters, counterclockwise yaw in degrees
+    alliance: Alliance
+    number: Annotated[int, Field(strict=True, ge=0, le=999)]
 
 
 class Extrinsics(Record):
@@ -177,6 +186,7 @@ class Scene(Record):
     camera_effects: CameraEffects | None = None
     calibration: Calibration | None = Field(default_factory=default_calibration)
     robot_xy_heading: Vec3 = (2, 4, 0)
+    other_robots: list[OtherRobot] = Field(default_factory=list, max_length=2)
     pieces: list[Piece] = Field(default_factory=lambda: [default_cone()])
     lights: list[Light] = Field(default_factory=indoor_lights)
     ambient: Vec3 = (0.03, 0.03, 0.03)

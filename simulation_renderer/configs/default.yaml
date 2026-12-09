@@ -15,6 +15,7 @@ generate:
   piece_count_std: 3 # (float) standard deviation of the gamepiece count
   robot_length: 0.8 # (float) bumper-to-bumper length in meters
   robot_width: 0.8 # (float) bumper-to-bumper width in meters
+  max_other_robots: 2 # uniformly sample 0 through this many additional robots
   seed: null # (int, optional) random seed; null is nondeterministic
   min_visible: 3 # (int) minimum gamepieces visible in every camera view
   max_distance: 6.0 # (float, optional) max XY distance in meters from the camera to a counted piece; null is uncapped

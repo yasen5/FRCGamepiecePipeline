@@ -12,6 +12,7 @@ from simulation_renderer.camera import camera_pose
 from simulation_renderer.keypoints import LayoutKeypoints, world_points
 from simulation_renderer.layouts import Layout, LayoutOptions, generate_layouts, layout_visibility, load_geometry
 from simulation_renderer.model import Keypoint, Scene, Vec3, stock_piece
+from simulation_renderer.robots import ROBOTS
 
 
 def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,10 +61,14 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     variants: set[tuple[str, float]] = set()
     obstacle = np.array([[2.81, 2.81], [4.81, 2.81], [4.81, 4.81], [2.81, 4.81]], dtype=np.float32)
     poses: set[Vec3] = set()
+    robot_counts: set[int] = set()
+    alliances: set[str] = set()
     for document in documents:
         assert document.read_bytes() == (second / document.name.replace('layout-', 'practice-', 1)).read_bytes()
         layout = Layout.model_validate_json(document.read_bytes())
         poses.add(layout.robot_pose)
+        robot_counts.add(len(layout.other_robots))
+        alliances.update(robot.alliance for robot in layout.other_robots)
         counts.add(len(layout.gamepieces))
         circles: list[tuple[float, float, float]] = []
         for piece in layout.gamepieces:
@@ -91,9 +96,24 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
             assert cv2.intersectConvexConvex(corners, obstacle)[0] == 0
             for px, py, radius in circles:
                 assert cv2.pointPolygonTest(corners, (px, py), True) < -radius
+        robot_rectangles = [((layout.robot_pose[0], layout.robot_pose[1]), (1., .6), layout.robot_pose[2])]
+        for robot in layout.other_robots:
+            x, y, yaw = robot.pose
+            shape = ROBOTS[robot.model]
+            rectangle = ((x, y), (2 * shape.half_length, 2 * shape.half_width), yaw)
+            corners = cv2.boxPoints(rectangle)
+            assert np.all((corners > 0) & (corners < 7.62))
+            assert cv2.intersectConvexConvex(corners, obstacle)[0] == 0
+            assert all(cv2.intersectConvexConvex(corners, cv2.boxPoints(other))[0] == 0
+                       for other in robot_rectangles)
+            assert all(cv2.pointPolygonTest(corners, (px, py), True) < -radius
+                       for px, py, radius in circles)
+            robot_rectangles.append(rectangle)
         pose = camera_pose(Scene(robot_xy_heading=layout.robot_pose))
         assert pose[2, 3] == pytest.approx(.3434)
     assert len(poses) == 12
+    assert robot_counts == {0, 1, 2}
+    assert alliances == {'red', 'blue'}
     assert len(counts) > 1
     assert variants == {('cone', 0), ('cone', 90), ('cube', 0), ('cube', 90)}
 
@@ -110,7 +130,10 @@ def test_layout_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert document.read_bytes() == (repeated / document.name).read_bytes()
         layout = Layout.model_validate_json(document.read_bytes())
         visibility = layout_visibility(warm, layout.gamepieces, landmarks, max_distance=max_distance)
-        assert visibility.meets_minimum(layout.robot_pose, 2)
+        assert visibility.meets_minimum(
+            layout.robot_pose, 2, extra_obstacles=tuple(ROBOTS[robot.model].world_bounds(robot)
+                                                       for robot in layout.other_robots),
+        )
         centers = [world_points([warm.piece(piece.kind).center], piece.position, piece.rotation,
                                 stock_piece(piece.kind).import_rotation)[0]
                    for piece in layout.gamepieces]

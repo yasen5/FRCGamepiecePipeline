@@ -35,6 +35,7 @@ class GenerateDefaults(_Section):
     piece_count_std: float
     robot_length: float  # meters
     robot_width: float  # meters
+    max_other_robots: int = Field(default=2, ge=0, le=2)
     seed: int | None
     min_visible: int
     max_distance: float | None  # meters
@@ -69,7 +70,8 @@ class GenerateDefaults(_Section):
         return LayoutOptions(kinds=kinds, count=self.count, piece_count_mean=self.piece_count_mean,
                              piece_count_std=self.piece_count_std, robot_length=self.robot_length,
                              robot_width=self.robot_width, seed=self.seed, min_visible=self.min_visible,
-                             max_distance=self.max_distance, calibration=calibration), keypoints
+                             max_distance=self.max_distance, calibration=calibration,
+                             max_other_robots=self.max_other_robots), keypoints
 
 
 class CliDefaults(_Section):

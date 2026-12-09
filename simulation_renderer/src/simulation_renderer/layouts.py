@@ -1,7 +1,7 @@
 """Generate compact JSON layouts in blue-origin field coordinates."""
 from dataclasses import dataclass
 from hashlib import sha256
-from math import cos, isfinite, radians, sin
+from math import atan2, cos, hypot, isfinite, radians, sin
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -9,13 +9,14 @@ from typing import Iterator, Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import PositiveFloat, ValidationError
+from pydantic import Field, PositiveFloat, ValidationError
 
-from .camera import transform
+from .camera import robot_camera_pose, transform
 from .field import FieldConfig
 from .keypoints import LayoutKeypoints, mesh_center, world_points
-from .model import CUBE_IMPORT_ROTATION, PIECE_KINDS, Calibration, PieceKind, Record, Vec3, stock_piece
+from .model import CUBE_IMPORT_ROTATION, PIECE_KINDS, Calibration, OtherRobot, PieceKind, Record, Vec3, default_calibration, stock_piece
 from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, output_name
+from .robots import ROBOTS
 from .visibility import Bounds3D, LeftCameraVisibility, SightTarget
 
 BoundsXY = tuple[float, float, float, float]
@@ -32,10 +33,11 @@ class GamepiecePose(Record):
 
 
 class Layout(Record):
-    """One gamepiece arrangement and the single robot pose it is rendered from."""
+    """Gamepieces, camera robot pose, and up to two visible-scene robot models."""
     version: Literal[2] = 2
     gamepieces: list[GamepiecePose]
     robot_pose: Vec3
+    other_robots: list[OtherRobot] = Field(default_factory=list, max_length=2)
 
 
 class PieceFootprint(Record):
@@ -73,10 +75,13 @@ class LayoutOptions:
     kinds: tuple[PieceKind, ...] = ('cone', 'cube')
     # Camera used for the visibility check; None is the default left camera.
     calibration: Calibration | None = None
+    max_other_robots: int = 2
 
     def __post_init__(self) -> None:
         if not self.kinds or any(kind not in PIECE_KINDS for kind in self.kinds):
             raise ValueError(f'Gamepiece kinds must be a nonempty subset of {", ".join(PIECE_KINDS)}')
+        if self.max_other_robots not in (0, 1, 2):
+            raise ValueError('Maximum other robots must be 0, 1, or 2')
         if self.min_visible < 0:
             raise ValueError('Minimum visible gamepieces must be nonnegative')
         if self.max_distance is not None and (not isfinite(self.max_distance) or self.max_distance < 0):
@@ -242,8 +247,50 @@ def layout_visibility(geometry: LayoutGeometry, gamepieces: list[GamepiecePose],
     return LeftCameraVisibility(geometry.occluders, targets, max_distance=max_distance, calibration=calibration)
 
 
+def _sample_other_robots(count: int, observer: Vec3, options: LayoutOptions, field: _Field,
+                         pieces: list[tuple[float, float, float]], rng: Random,
+                         visibility: LeftCameraVisibility | None) -> list[OtherRobot] | None:
+    if not count:
+        return []
+    camera = robot_camera_pose(observer, options.calibration or default_calibration())
+    heading = atan2(float(camera[1, 0]), float(camera[0, 0]))
+    camera_x, camera_y = float(camera[0, 3]), float(camera[1, 3])
+    occupied = [*pieces, (observer[0], observer[1], hypot(options.robot_length, options.robot_width) / 2)]
+    robots: list[OtherRobot] = []
+    bounds: list[Bounds3D] = []
+    for _ in range(count):
+        model = rng.choice(tuple(ROBOTS))
+        shape = ROBOTS[model]
+        alliance = rng.choice(('red', 'blue'))
+        number = rng.randrange(1000)
+        for attempt in range(MAX_ATTEMPTS):
+            if attempt < 64:
+                # Favor the camera's forward sector so the extra geometry appears in training frames.
+                angle = heading + rng.uniform(-.46, .46)
+                distance = rng.uniform(1.7, 7.5)
+                x, y = camera_x + distance * cos(angle), camera_y + distance * sin(angle)
+            else:
+                x, y = rng.random() * field.width, rng.random() * field.height
+            pose = (x, y, rng.random() * 360)
+            if not field.robot_is_clear(pose, shape.half_length, shape.half_width, occupied):
+                continue
+            robot = OtherRobot(model=model, pose=pose, alliance=alliance, number=number)
+            box = shape.world_bounds(robot)
+            if visibility is not None and not visibility.meets_minimum(
+                observer, options.min_visible, extra_obstacles=(*bounds, box),
+            ):
+                continue
+            robots.append(robot)
+            bounds.append(box)
+            occupied.append((x, y, hypot(shape.half_length, shape.half_width)))
+            break
+        else:
+            return None
+    return robots
+
+
 def _sample_layout(index: int, options: LayoutOptions, geometry: LayoutGeometry,
-                   field: _Field, rng: Random, keypoints: LayoutKeypoints | None) -> Layout:
+                   field: _Field, rng: Random, robot_rng: Random, keypoints: LayoutKeypoints | None) -> Layout:
     for _ in range(MAX_ATTEMPTS):
         count_draw = rng.gauss(options.piece_count_mean, options.piece_count_std)
         if not isfinite(count_draw):
@@ -254,16 +301,18 @@ def _sample_layout(index: int, options: LayoutOptions, geometry: LayoutGeometry,
     else:
         raise ValueError(f'Layout {index}: could not sample a piece count for minimum visibility {options.min_visible}')
 
+    robot_count = robot_rng.randrange(options.max_other_robots + 1)
     for _ in range(MAX_LAYOUT_ATTEMPTS if options.min_visible else 1):
-        layout = _sample_arrangement(index, count, options, geometry, field, rng, keypoints)
+        layout = _sample_arrangement(index, count, options, geometry, field, rng, keypoints, robot_count, robot_rng)
         if layout is not None:
             return layout
     raise ValueError(f'Layout {index}: could not find a robot pose with '
-                     f'at least {options.min_visible} visible gamepieces')
+                     f'at least {options.min_visible} visible gamepieces and {robot_count} other robots')
 
 
 def _sample_arrangement(index: int, count: int, options: LayoutOptions, geometry: LayoutGeometry,
-                        field: _Field, rng: Random, keypoints: LayoutKeypoints | None) -> Layout | None:
+                        field: _Field, rng: Random, keypoints: LayoutKeypoints | None,
+                        robot_count: int, robot_rng: Random) -> Layout | None:
     gamepieces: list[GamepiecePose] = []
     circles: list[tuple[float, float, float]] = []
     for item in range(1, count + 1):
@@ -294,10 +343,13 @@ def _sample_arrangement(index: int, count: int, options: LayoutOptions, geometry
             continue
         if visibility is not None and not visibility.meets_minimum(pose, options.min_visible):
             continue
-        return Layout(gamepieces=gamepieces, robot_pose=pose)
+        robots = _sample_other_robots(robot_count, pose, options, field, circles, robot_rng, visibility)
+        if robots is not None:
+            return Layout(gamepieces=gamepieces, robot_pose=pose, other_robots=robots)
     if visibility is not None:
         return None
-    raise ValueError(f'Layout {index}: could not place the robot pose')
+    context = f' and {robot_count} other robots' if robot_count else ''
+    raise ValueError(f'Layout {index}: could not place the robot pose{context}')
 
 
 def iter_layouts(options: LayoutOptions, geometry: LayoutGeometry,
@@ -308,8 +360,9 @@ def iter_layouts(options: LayoutOptions, geometry: LayoutGeometry,
             keypoints.for_kind(kind)
     field = _Field(geometry)
     rng = Random(options.seed)
+    robot_rng = Random(None if options.seed is None else f'other-robots:{options.seed}')
     for index in range(1, options.count + 1):
-        yield _sample_layout(index, options, geometry, field, rng, keypoints)
+        yield _sample_layout(index, options, geometry, field, rng, robot_rng, keypoints)
 
 
 def generate_layouts(options: LayoutOptions, geometry: LayoutGeometry, output: Path,

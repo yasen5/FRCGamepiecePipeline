@@ -46,13 +46,17 @@ class LeftCameraVisibility:
         self.field = np.asarray(obstacles, dtype=np.float64).reshape(-1, 2, 3)
         self.pieces = np.asarray([target.bounds for target in targets], dtype=np.float64).reshape(-1, 2, 3)
 
-    def meets_minimum(self, pose: Vec3, minimum: int) -> bool:
+    def meets_minimum(self, pose: Vec3, minimum: int, *,
+                      extra_obstacles: tuple[Bounds3D, ...] = ()) -> bool:
         if minimum <= 0:
             return True
         camera = robot_camera_pose(pose, self.calibration)
         origin = camera[:3, 3]
         in_frame, _ = self.projector.project(self.points, camera)
         layout_indices = self.indices[in_frame]
+        field = self.field
+        if extra_obstacles:
+            field = np.concatenate((field, np.asarray(extra_obstacles, dtype=np.float64)), axis=0)
         visible = 0
         for index in np.unique(layout_indices):
             if self.max_distance is not None:
@@ -66,7 +70,7 @@ class LeftCameraVisibility:
             others = self.pieces[np.arange(len(self.required)) != index]
             seen = 0
             for point in self.points[candidates]:
-                if not _blocked(origin, point, self.field) and not _blocked(origin, point, others):
+                if not _blocked(origin, point, field) and not _blocked(origin, point, others):
                     seen += 1
                     if seen == required:
                         visible += 1

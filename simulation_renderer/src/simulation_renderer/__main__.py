@@ -50,6 +50,8 @@ def main() -> None:
     generate.add_argument('--piece-count-std', type=float)
     generate.add_argument('--robot-length', type=float, help='Bumper-to-bumper length in meters')
     generate.add_argument('--robot-width', type=float, help='Bumper-to-bumper width in meters')
+    generate.add_argument('--max-other-robots', type=int, choices=(0, 1, 2),
+                          help='Sample zero through this many other robots per frame')
     generate.add_argument('--seed', type=int)
     generate.add_argument('--min-visible', '--min_visible', type=int,
                           help='Minimum gamepieces with a visible majority of points in every camera view')
@@ -89,10 +91,13 @@ def main() -> None:
     if args.command == 'generate':
         from .layout_render import render_layouts
         from .layouts import iter_layouts, load_geometry
+        from .robots import check_robot_assets
 
         try:
             settings = GenerateDefaults.model_validate({key: getattr(args, key) for key in GenerateDefaults.model_fields})
             options, keypoints = settings.layout_inputs()
+            if options.max_other_robots:
+                check_robot_assets()
             runtime = _runtime()
             destination = settings.output or runtime / f'dataset-{uuid4().hex}'
             layouts = iter_layouts(options, load_geometry(runtime), keypoints)

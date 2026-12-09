@@ -81,7 +81,7 @@ From the renderer project directory, with the field assets available, run:
 ./.venv/bin/python -m simulation_renderer generate --count 320 --config ../runtime/my-defaults.yaml
 ```
 
-One step samples the layouts and renders them. `--count` is the number of rendered views; every other setting comes from the YAML. The command prints the dataset directory under `../runtime/` (or the new directory given with `--output`). Each view's layout is copied to `layouts/` in that directory. Each JSON holds its own freshly sampled gamepiece arrangement and exactly one robot pose, so every rendered image shows a different scene. Layouts are not shared between images. Compose the robot pose with the camera extrinsics to place the camera.
+One step samples the layouts and renders them. `--count` is the number of rendered views; every other setting comes from the YAML. The command prints the dataset directory under `../runtime/` (or the new directory given with `--output`). Each view's layout is copied to `layouts/` in that directory. Each JSON records its gamepieces, camera robot pose, and any other robots. Compose the camera robot pose with the camera extrinsics to place the camera.
 
 ```json
 {
@@ -89,13 +89,27 @@ One step samples the layouts and renders them. `--count` is the number of render
   "gamepieces": [
     {"kind": "cone", "position": [4.0, 5.0, 0.0127], "rotation": [0, 0, 130]}
   ],
-  "robot_pose": [5.2, 4.1, 135]
+  "robot_pose": [5.2, 4.1, 135],
+  "other_robots": [
+    {"model": "wisp-422", "pose": [3.2, 6.0, 180], "alliance": "blue", "number": 422}
+  ]
 }
 ```
 
 Positions are in meters in the blue-origin field frame. Gamepiece angles are roll, pitch, and yaw in degrees before applying the asset's import correction. A cone uses the chopped cone with its 180° X import correction. A cube uses `assets/field/model_1.glb` with a 90° X import correction. A coral uses `assets/2025ReefscapeCoral.glb` (the 4.5 in PVC pipe, axis along GLB +X from an end at the origin) with a −90° Y import correction, so the upright stance stands it on its end and the fallen stance lays it on its side. Coral keeps a slightly glossy white PVC material (roughness 0.35, specular 0.5) instead of the matte gamepiece finish. Copy the downloaded GLB into `assets/`; GLBs are gitignored. The robot pose is `[x, y, theta]`, with counterclockwise heading in degrees and implicit zero Z, roll, and pitch. A downstream renderer supplies the assets and calibration.
 
 The piece count is a rounded normal draw clamped to zero, controlled by `--piece-count-mean` (8) and `--piece-count-std` (3). Piece types and upright/fallen stances are sampled independently with equal probability. `--kinds` selects the sampled types as a comma-separated list (default `cone,cube`; for example `--kinds coral` or `--kinds cone,cube,coral`). The robot footprint defaults to 0.8 × 0.8 m including bumpers. Set `--robot-length` and `--robot-width` for a different robot. The pose must clear the gamepieces, field boundary, and conservative static obstacle bounds. The first run caches field bounds and piece contact heights under `../runtime/`. Subsequent runs reuse that cache without loading meshes.
+
+By default, generation draws 0, 1, or 2 other robots with equal probability. It prefers locations in front of the camera and requires clearance from the field, the camera robot, other robots, and gamepieces. Robot bounds also count as occluders for `--min-visible`. Each spawned robot independently gets red or blue fabric with equal probability and one integer from 0 to 999, printed in bold white on all four bumper faces. Its model, pose, color, and number are recorded in the layout and scene JSON for replay. The camera robot contributes the camera pose. Robot meshes contribute to the rendered image while the training annotations describe gamepieces.
+
+The six optimized 2025 Reefscape models are read from `assets/robots/`. On this machine that directory links to `/mnt/ssd2/data/frc_sim/2025-training-robots-v1`. Use `--max-other-robots 0` or `generate.max_other_robots: 0` to generate layouts without additional robot assets. Numbered bumper meshes are generated and cached under `../runtime/`.
+
+When the shared virtual environment is installed editable against a different worktree, put this worktree's source first. Run from `simulation_renderer/`:
+
+```sh
+PYTHONPATH=src ./.venv/bin/python -m simulation_renderer generate --count 8 --seed 73 \
+  --kinds coral --calibration configs/cameras/gamepiece.json --samples-per-pixel 64
+```
 
 To require at least two pieces in the robot camera view, set `min_visible: 2` in the config (or pass `--min-visible 2`).
 
