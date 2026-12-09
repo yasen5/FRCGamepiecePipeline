@@ -83,5 +83,5 @@ class PoseInstance:
         return row(box), row(np.concatenate([box, points.ravel()]))
 
 
-def write_dataset(path: Path, dataset: PoseDataset) -> None:
+def write_dataset(path: Path, dataset: DetectDataset) -> None:
     path.write_text(yaml.safe_dump(dataset, sort_keys=False), encoding='utf-8')

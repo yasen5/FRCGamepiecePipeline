@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError
 import yaml
 
+from .model import DatasetAppearance, UnitFloat
 from .paths import PROJECT_DIR
 
 DEFAULT_CONFIG_PATH = PROJECT_DIR / 'configs' / 'default.yaml'
@@ -48,6 +49,10 @@ class GenerateDefaults(_Section):
     keypoints_file: Path | None
     validation: bool
     calibration: Path | None
+    field_appearance: DatasetAppearance
+    samples_per_pixel: int
+    plywood_probability: UnitFloat
+    camera_effects: bool
 
 
 class CliDefaults(_Section):

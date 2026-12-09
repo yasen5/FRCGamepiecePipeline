@@ -11,6 +11,9 @@ from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, resolve_scene_as
 Vec3 = tuple[float, float, float]
 PieceKind = Literal['cone', 'cube', 'coral']
 PIECE_KINDS: tuple[PieceKind, ...] = ('cone', 'cube', 'coral')
+TexturedAppearance = Literal['plywood', 'terracotta', 'teal', 'olive', 'blue', 'plum']
+FieldAppearance = Literal['stock'] | TexturedAppearance
+DatasetAppearance = FieldAppearance | Literal['varied']
 CUBE_IMPORT_ROTATION: Vec3 = (90, 0, 0)
 # Stands the pipe on its end: GLB +X (the pipe axis) maps to field +Z.
 CORAL_IMPORT_ROTATION: Vec3 = (0, -90, 0)
@@ -168,6 +171,8 @@ def indoor_lights() -> list[Light]:
 class Scene(Record):
     version: Literal[1] = 1
     field_dir: str = str(FIELD_DIR)
+    field_appearance: FieldAppearance = 'stock'
+    camera_effects_seed: Annotated[int, Field(ge=0)] | None = None
     calibration: Calibration | None = Field(default_factory=default_calibration)
     robot_xy_heading: Vec3 = (2, 4, 0)
     pieces: list[Piece] = Field(default_factory=lambda: [default_cone()])

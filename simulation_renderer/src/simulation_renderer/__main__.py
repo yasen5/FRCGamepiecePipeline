@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .cli_config import DEFAULT_CONFIG_PATH, load_cli_defaults
+from .field_textures import WALL_COLORS
 from .model import Calibration, Scene, load_calibration, load_scene
 from .paths import RUNTIME_DIR
 
@@ -93,6 +94,13 @@ def main() -> None:
                           help='Also write copies of the images with boxes and keypoints drawn under validation/')
     generate.add_argument('--calibration', type=Path,
                           help='frc971/cos camera JSON for the robot camera (default: the left AprilTag camera)')
+    generate.add_argument('--field-appearance', choices=('stock', 'varied', *WALL_COLORS),
+                          help='Stock field or plywood walls; varied cycles through wood tones')
+    generate.add_argument('--plywood-probability', type=float,
+                          help='Probability of applying the selected plywood wall treatment (0–1)')
+    generate.add_argument('--camera-effects', action=argparse.BooleanOptionalAction,
+                          help='Simulate optical blur, sensor noise, and streak glare')
+    generate.add_argument('--samples-per-pixel', type=int, help='Ray-tracing samples per pixel (64–1024)')
     for name, command in commands.choices.items():
         if (section := defaults.for_command(name)) is not None:
             command.set_defaults(**section.model_dump())
@@ -123,7 +131,10 @@ def main() -> None:
             layouts = iter_layouts(options, load_geometry(runtime), keypoints)
             print(render_layouts(layouts, options.count, destination, keypoints, kinds, name=args.name,
                                  dataset_name=args.dataset_name, manifest_name=args.manifest_name,
-                                 calibration=calibration, val_fraction=args.val_fraction, validation=args.validation))
+                                 calibration=calibration, val_fraction=args.val_fraction, validation=args.validation,
+                                 field_appearance=args.field_appearance, samples_per_pixel=args.samples_per_pixel,
+                                 plywood_probability=args.plywood_probability, camera_effects=args.camera_effects,
+                                 seed=args.seed))
         except (OSError, ValueError, RuntimeError) as error:
             generate.error(str(error))
         return

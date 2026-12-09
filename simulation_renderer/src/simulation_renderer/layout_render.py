@@ -1,11 +1,16 @@
 """Render generated layout files, one image per layout, with a shared robot-camera renderer."""
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from random import Random
 
 from .camera import ImageProjector, camera_pose
+from .field_textures import WALL_COLORS
 from .keypoints import KeypointManifest, LayoutKeypoints, PieceKind, SceneLandmarks
 from .layouts import Layout
-from .model import PIECE_KINDS, Calibration, GamepiecePlacement, Piece, Scene, default_calibration, stock_piece
+from .model import (
+    PIECE_KINDS, Calibration, DatasetAppearance, GamepiecePlacement, Piece, RenderSettings, Scene,
+    default_calibration, stock_piece,
+)
 from .paths import FIELD_DIR, output_name
 from .renderer import RenderService
 from .validation import draw_labels
@@ -17,7 +22,9 @@ CHECKPOINT_EVERY = 20  # layouts between manifest and dataset YAML rewrites; the
 def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoints: LayoutKeypoints | None = None,
                    kinds: Sequence[PieceKind] = PIECE_KINDS, *, name: str = 'frame', dataset_name: str = 'dataset',
                    manifest_name: str = 'keypoints', calibration: Calibration | None = None,
-                   val_fraction: float = .05, validation: bool = False) -> Path:
+                   val_fraction: float = .05, validation: bool = False,
+                   field_appearance: DatasetAppearance = 'stock', samples_per_pixel: int = 256,
+                   plywood_probability: float = 1.0, camera_effects: bool = False, seed: int | None = None) -> Path:
     """Render ``total`` layouts as they are produced. The last ``val_fraction`` of them form the val split.
 
     ``keypoints=None`` disables keypoints entirely: only images, boxes and the detection dataset are written.
@@ -26,6 +33,12 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
         raise ValueError('Validation fraction must be in [0, 1)')
     if total < 1:
         raise ValueError('Layout count must be positive')
+    render_settings = RenderSettings(samples_per_pixel=samples_per_pixel)
+    if not 0 <= plywood_probability <= 1:
+        raise ValueError('Plywood probability must be in [0, 1]')
+    palettes = tuple(WALL_COLORS)
+    wall_rng = Random(seed)
+    camera_rng = Random(None if seed is None else seed + 1)
     name, dataset_name, manifest_name = map(output_name, (name, dataset_name, manifest_name))
     if output.exists() or output.is_symlink():
         raise FileExistsError(f'Output directory already exists: {output}')
@@ -72,7 +85,12 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
                 if keypoints is not None:
                     piece.keypoints = keypoints.for_kind(item.kind)
                 pieces.append(piece)
-            scene = Scene(calibration=calibration, pieces=pieces, robot_xy_heading=layout.robot_pose)
+            appearance = palettes[index % len(palettes)] if field_appearance == 'varied' else field_appearance
+            if wall_rng.random() >= plywood_probability:
+                appearance = 'stock'
+            effects_seed = camera_rng.getrandbits(32) if camera_effects else None
+            scene = Scene(calibration=calibration, pieces=pieces, robot_xy_heading=layout.robot_pose,
+                          field_appearance=appearance, render_settings=render_settings, camera_effects_seed=effects_seed)
             landmarks = SceneLandmarks.from_scene(scene) if keypoints is not None else None
             instances: list[PoseInstance] = []
             offset = 0

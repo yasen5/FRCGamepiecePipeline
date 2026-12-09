@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import cv2
@@ -12,7 +13,9 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from .camera import CAMERA_FAR, CAMERA_NEAR, camera_pose, inspection_pose, piece_transform, projection
+from .camera_effects import apply_camera_effects
 from .field import FieldConfig
+from .field_textures import apply_field_textures
 from .model import GamepiecePlacement, Scene, SurfaceMaterial, Vec3, scene_json, stock_gamepiece_paths
 from .paths import RUNTIME_DIR
 
@@ -44,7 +47,7 @@ class Renderer:
             piece.rotation = (0, 0, 0)
             piece.keypoints = []
         signature = static.model_dump_json(exclude={'robot_xy_heading', 'calibration', 'distortion',
-                                                  'inspect_target', 'inspect_yaw', 'inspect_pitch', 'inspect_distance', 'render_settings'})
+                                                  'inspect_target', 'inspect_yaw', 'inspect_pitch', 'inspect_distance', 'render_settings', 'camera_effects_seed'})
         if signature == self.signature:
             return
         self.scene = self.api.Scene()
@@ -57,7 +60,7 @@ class Renderer:
         import hashlib
         cache = RUNTIME_DIR / ('field-' + hashlib.sha256(
             (root / 'model.glb').read_bytes() + (root / 'config.json').read_bytes()
-            + b'matte-carpet-and-gamepieces-v2').hexdigest()[:16] + '.glb')
+            + f'gray-carpet-v2:{state.field_appearance}'.encode()).hexdigest()[:16] + '.glb')
         if not cache.exists():
             import trimesh
             from trimesh.visual.material import PBRMaterial
@@ -66,7 +69,7 @@ class Renderer:
             model = trimesh.load_scene(str(root / 'model.glb'))
             for node in config.staged_nodes(list(model.graph.nodes_geometry)):
                 model.graph.transforms.remove_node(node)
-            matte_meshes = {'Carpet (FE-2023-01)', 'Traffic Cone v2', 'Cube v3'}
+            matte_meshes = {'Traffic Cone v2', 'Cube v3'}
             for name, mesh in model.geometry.items():
                 # Trimesh appends numeric suffixes to duplicate mesh names.
                 base, _, suffix = name.rpartition('_')
@@ -80,8 +83,12 @@ class Renderer:
                     material.roughnessFactor = 1.0
                     material.metallicRoughnessTexture = None
                     visual.material = material
+            apply_field_textures(model, config, state.field_appearance)
             cache.parent.mkdir(parents=True, exist_ok=True)
-            model.export(str(cache))
+            with TemporaryDirectory(dir=cache.parent) as temporary:
+                pending = Path(temporary) / cache.name
+                model.export(str(pending))
+                pending.replace(cache)
         self.add_mesh(cache, field_pose, 1, None)
         for piece, matte in zip(state.pieces, matte_pieces):
             path = Path(piece.path)
@@ -193,8 +200,10 @@ class Renderer:
         frame = np.asarray(self.camera.get_picture('Color'))[..., :3]
         rgb = (np.clip(frame, 0, 1)*255).astype(np.uint8)
         if p.map_x is not None and p.map_y is not None:
-            rgb = cv2.remap(rgb, p.map_x, p.map_y, cv2.INTER_LINEAR)
-        return np.asarray(rgb, dtype=np.uint8)
+            rgb = np.asarray(cv2.remap(rgb, p.map_x, p.map_y, cv2.INTER_LINEAR), dtype=np.uint8)
+        if state.camera_effects_seed is not None and not inspection:
+            rgb = apply_camera_effects(rgb, state.camera_effects_seed)
+        return rgb
 
 
 class RenderService:
