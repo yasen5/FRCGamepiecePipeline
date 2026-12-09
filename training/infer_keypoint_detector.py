@@ -57,7 +57,10 @@ def load_model(
         for key, value in state.items()
     ):
         raise ValueError("Expected a model_state_dict mapping names to tensors")
-    model = UNet(conf_threshold=threshold).to(device)
+    peak_window: object = checkpoint.get("peak_window", 5)
+    if type(peak_window) is not int or peak_window < 1 or peak_window % 2 == 0:
+        raise ValueError("Expected peak_window to be a positive odd integer")
+    model = UNet(conf_threshold=threshold, final_maxpool_resolution=peak_window).to(device)
     model.load_state_dict(state)
     model.eval()
     return model, (width, height)
