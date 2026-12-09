@@ -36,6 +36,7 @@ FloatArray = NDArray[np.float32]
 CudaEvent = torch.cuda.Event | torch.Event
 PLOT_REFRESH_SECONDS = 5.0
 VALIDATION_EXAMPLE_COUNT = 3
+UNET_PEAK_WINDOW = 3
 
 
 @dataclass(frozen=True)
@@ -69,11 +70,24 @@ class SplitLoss:
 
 
 def unet_loss(model: UNet, images: Tensor, heatmaps: Tensor) -> Tensor:
-    return F.binary_cross_entropy(model.forward_heatmap(images), heatmaps)
+    logits = model.forward_logits(images).float()
+    scores = logits.sigmoid()
+    positive = heatmaps.eq(1)
+    # A focal heatmap loss keeps the many empty pixels from overwhelming the
+    # endpoint pixels. The Gaussian tapers the penalty for nearby negatives.
+    loss = torch.where(
+        positive,
+        F.softplus(-logits) * (-logits).sigmoid().square(),
+        F.softplus(logits) * scores.square() * (1 - heatmaps).pow(4),
+    )
+    return loss.sum() / positive.sum().clamp_min(1)
 
 
 def build_unet() -> Detector:
-    model = UNet()
+    model = UNet(final_maxpool_resolution=UNET_PEAK_WINDOW)
+    bias = model.conv_head.bias
+    if bias is not None:
+        nn.init.constant_(bias, -2.19)
     return Detector(model, partial(unet_loss, model))
 
 
@@ -83,21 +97,27 @@ DETECTORS: dict[str, Callable[[], Detector]] = {"unet": build_unet}
 def render_heatmap(
     output: FloatArray,
     points: FloatArray,
-    xx: FloatArray,
-    yy: FloatArray,
+    xrange: FloatArray,
+    yrange: FloatArray,
     scratch: FloatArray,
 ) -> None:
-    if not len(points):
+    if len(points) == 0:
         output.fill(0)
         return
 
-    # The maximum of the Gaussians is the Gaussian of the nearest point.
     output.fill(np.inf)
     for x, y in points:
-        np.add.outer(np.square(yy - y), np.square(xx - x), out=scratch)
+        # Compute euclidian distance as part of the gaussian distribution
+        np.add.outer(np.square(yrange - y), np.square(xrange - x), out=scratch)
+        # keep distance to closest keypoint
         np.minimum(output, scratch, out=output)
     output *= -1.0 / (2 * 2.0**2)
     np.exp(output, out=output)
+    # Because the gaussian heatmap doesn't produce a value of 1 unless the pixel is spot-on, which is unlikely after resizing, we explicitly set the value to 1 at the nearest point
+    x_indices, y_indices = np.rint(points).astype(np.intp).T
+    output[
+        y_indices.clip(0, output.shape[0] - 1), x_indices.clip(0, output.shape[1] - 1)
+    ] = 1
 
 
 def prepare_batch(dataset: KeypointDataset, indices: list[int]) -> Batch:
@@ -109,14 +129,26 @@ def prepare_batch(dataset: KeypointDataset, indices: list[int]) -> Batch:
         (len(indices), 1, height, width), dtype=torch.float32, pin_memory=True
     )
     targets = heatmaps.numpy()
-    xx = np.arange(width, dtype=np.float32)
-    yy = np.arange(height, dtype=np.float32)
+    xrange = np.arange(width, dtype=np.float32)
+    yrange = np.arange(height, dtype=np.float32)
     scratch = np.empty((height, width), dtype=np.float32)
     for row, index in enumerate(indices):
         image, points = dataset[index]
         images[row].copy_(image)
-        render_heatmap(targets[row, 0], points.numpy(), xx, yy, scratch)
+        render_heatmap(targets[row, 0], points.numpy(), xrange, yrange, scratch)
     return Batch(images, heatmaps)
+
+
+def augment_batch(batch: Batch) -> Batch:
+    """Mirror the scene and vary camera exposure without changing material colors."""
+    shape = (len(batch.images), 1, 1, 1)
+    device = batch.images.device
+    flip = torch.rand(shape, device=device) < 0.5
+    images = torch.where(flip, batch.images.flip(-1), batch.images)
+    heatmaps = torch.where(flip, batch.heatmaps.flip(-1), batch.heatmaps)
+    gain = torch.empty(shape, device=device).uniform_(0.75, 1.25)
+    offset = torch.empty(shape, device=device).uniform_(-0.07, 0.07)
+    return Batch((images * gain + offset).clamp_(0, 1), heatmaps)
 
 
 def schedule_splits(
@@ -275,6 +307,8 @@ def run_batches(
     optimizer: torch.optim.Optimizer,
     reporter: LossReporter,
     on_epoch_end: Callable[[int], None],
+    *,
+    augment: bool = False,
 ) -> None:
     compute = torch.cuda.current_stream(device)
     transfer = torch.cuda.Stream(device)
@@ -283,6 +317,7 @@ def run_batches(
     active_split: Split | None = None
     loss_sum = torch.zeros((), device=device)
     samples_seen = 0
+    use_bfloat16 = torch.cuda.is_bf16_supported()
     try:
         for split, host_batch in batches:
             # Keep two already submitted steps available while reclaiming the oldest slot.
@@ -291,7 +326,9 @@ def run_batches(
                 in_flight.popleft()
             with torch.cuda.stream(transfer):
                 gpu_batch = Batch(
-                    host_batch.images.to(device, non_blocking=True),
+                    host_batch.images.to(
+                        device, non_blocking=True, memory_format=torch.channels_last
+                    ),
                     host_batch.heatmaps.to(device, non_blocking=True),
                 )
                 copied = transfer.record_event()
@@ -306,7 +343,13 @@ def run_batches(
             with torch.set_grad_enabled(split.training):
                 if split.training:
                     optimizer.zero_grad(set_to_none=True)
-                loss = detector.loss(gpu_batch.images, gpu_batch.heatmaps)
+                compute_batch = (
+                    augment_batch(gpu_batch)
+                    if split.training and augment
+                    else gpu_batch
+                )
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bfloat16):
+                    loss = detector.loss(compute_batch.images, compute_batch.heatmaps)
                 if split.training:
                     loss.backward()
                     optimizer.step()
@@ -388,6 +431,9 @@ class TrainingArgs(argparse.Namespace):
     height: int
     learning_rate: float
     workers: int
+    seed: int | None
+    augment: bool
+    cosine_lr: bool
 
 
 def positive_int(value: str) -> int:
@@ -433,6 +479,19 @@ def parse_args() -> TrainingArgs:
         help="Training image height in pixels",
     )
     parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument(
+        "--seed", type=int, help="Random seed for initialization and training order"
+    )
+    parser.add_argument(
+        "--augment",
+        action="store_true",
+        help="Mirror training images and vary camera exposure",
+    )
+    parser.add_argument(
+        "--cosine-lr",
+        action="store_true",
+        help="Decay the learning rate to 10%% with a cosine schedule",
+    )
     return parser.parse_args(namespace=TrainingArgs())
 
 
@@ -459,11 +518,21 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
     train = KeypointDataset(splits.train, size)
     val = KeypointDataset(splits.val, size)
     torch.set_num_threads(1)
+    if args.seed is not None:
+        torch.manual_seed(args.seed)
 
     write_log(log, f"Initializing {args.detector} and the AdamW optimizer")
     detector = DETECTORS[args.detector]()
     detector.model.to(device)
+    nn.utils.convert_conv2d_weight_memory_format(detector.model, torch.channels_last)
     optimizer = torch.optim.AdamW(detector.model.parameters(), lr=args.learning_rate)
+    scheduler = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, args.epochs, eta_min=0.1 * args.learning_rate
+        )
+        if args.cosine_lr
+        else None
+    )
     schedule = schedule_splits(train, val, args.epochs, args.batch_size)
     reporter = LossReporter(has_validation=bool(splits.val), log=log)
 
@@ -472,12 +541,15 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
             {
                 "detector": args.detector,
                 "image_size": size,
+                "peak_window": UNET_PEAK_WINDOW,
                 "model_state_dict": detector.model.state_dict(),
             },
             path,
         )
 
     def save_periodic_checkpoint(epoch: int) -> None:
+        if scheduler is not None:
+            scheduler.step()
         if args.save_every is not None and epoch % args.save_every == 0:
             path = args.output.with_name(
                 f"{args.output.stem}-epoch-{epoch}{args.output.suffix}"
@@ -507,6 +579,7 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
                 optimizer,
                 reporter,
                 save_periodic_checkpoint,
+                augment=args.augment,
             )
         finally:
             batches.close()
