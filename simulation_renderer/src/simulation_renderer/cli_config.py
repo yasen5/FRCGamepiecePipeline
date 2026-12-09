@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import yaml
 
-from .model import DatasetAppearance, UnitFloat
+from .camera_effect_parameters import CameraEffectRanges
+from .model import PIECE_KINDS, DatasetAppearance, PieceKind, UnitFloat, load_calibration
 from .paths import PROJECT_DIR
+
+if TYPE_CHECKING:
+    from .keypoints import LayoutKeypoints
+    from .layouts import LayoutOptions
 
 DEFAULT_CONFIG_PATH = PROJECT_DIR / 'configs' / 'default.yaml'
 
@@ -16,12 +21,6 @@ DEFAULT_CONFIG_PATH = PROJECT_DIR / 'configs' / 'default.yaml'
 class _Section(BaseModel):
     # Every key is required so the YAML stays the single source of CLI defaults.
     model_config = ConfigDict(extra='forbid', frozen=True)
-
-
-class ViewDefaults(_Section):
-    scene: Path | None
-    host: str
-    port: int
 
 
 class RenderDefaults(_Section):
@@ -53,16 +52,32 @@ class GenerateDefaults(_Section):
     samples_per_pixel: int
     plywood_probability: UnitFloat
     camera_effects: bool
+    camera_effect_ranges: CameraEffectRanges = Field(default_factory=CameraEffectRanges)
+
+    def layout_inputs(self) -> tuple[LayoutOptions, LayoutKeypoints | None]:
+        from .keypoints import LayoutKeypoints
+        from .layouts import LayoutOptions
+
+        if self.no_keypoints and self.keypoints_file is not None:
+            raise ValueError('--no-keypoints cannot be combined with --keypoints-file')
+        keypoints = None if self.no_keypoints else LayoutKeypoints.load(self.keypoints_file)
+        requested = {kind.strip() for kind in self.kinds.split(',') if kind.strip()}
+        kinds: tuple[PieceKind, ...] = tuple(kind for kind in PIECE_KINDS if kind in requested)
+        if unknown := requested - set(kinds):
+            raise ValueError(f'Unknown gamepiece kinds: {", ".join(sorted(unknown))}')
+        calibration = None if self.calibration is None else load_calibration(self.calibration)
+        return LayoutOptions(kinds=kinds, count=self.count, piece_count_mean=self.piece_count_mean,
+                             piece_count_std=self.piece_count_std, robot_length=self.robot_length,
+                             robot_width=self.robot_width, seed=self.seed, min_visible=self.min_visible,
+                             max_distance=self.max_distance, calibration=calibration), keypoints
 
 
 class CliDefaults(_Section):
-    view: ViewDefaults
     render: RenderDefaults
     generate: GenerateDefaults
 
     def for_command(self, command: str) -> _Section | None:
-        sections: dict[str, _Section] = {'view': self.view, 'render': self.render,
-                                         'generate': self.generate}
+        sections: dict[str, _Section] = {'render': self.render, 'generate': self.generate}
         return sections.get(command)
 
 

@@ -80,20 +80,6 @@ def robot_camera_pose(pose: Vec3, calibration: Calibration) -> Matrix:
         (e.rotation_x, e.rotation_y, e.rotation_z))
 
 
-def inspection_pose(scene: Scene) -> Matrix:
-    yaw, pitch = np.deg2rad([scene.inspect_yaw, scene.inspect_pitch])
-    offset = scene.inspect_distance * np.array([np.cos(pitch)*np.cos(yaw),
-                                               np.cos(pitch)*np.sin(yaw), np.sin(pitch)])
-    target = np.array(scene.inspect_target)
-    forward = -offset / np.linalg.norm(offset)
-    left = np.cross([0, 0, 1], forward)
-    left /= np.linalg.norm(left)
-    result = np.eye(4)
-    result[:3, :3] = np.stack([forward, left, np.cross(forward, left)], axis=1)
-    result[:3, 3] = target + offset
-    return result
-
-
 @dataclass(frozen=True)
 class Projection:
     width: int
@@ -107,13 +93,11 @@ class Projection:
 
 
 @lru_cache(maxsize=8)
-def projection(calibration_json: str, preview: bool, distorted: bool) -> Projection:
+def projection(calibration_json: str, distorted: bool) -> Projection:
     c = Calibration.model_validate_json(calibration_json)
-    scale = min(1.0, 960 / c.width, 540 / c.height) if preview else 1.0
-    w, h = round(c.width*scale), round(c.height*scale)
-    sx, sy = w/c.width, h/c.height
+    w, h = c.width, c.height
     i = c.intrinsics
-    fx, fy, cx, cy = i.fx*sx, i.fy*sy, i.cx*sx, i.cy*sy
+    fx, fy, cx, cy = i.fx, i.fy, i.cx, i.cy
     if not distorted:
         return Projection(w, h, fx, fy, cx, cy)
     k, d = _optics(c, fx, fy, cx, cy)

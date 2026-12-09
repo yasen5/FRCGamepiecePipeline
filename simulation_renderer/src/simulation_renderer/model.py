@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints, model_validator
 
+from .camera_effect_parameters import CameraEffects
 from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, resolve_scene_asset
 
 Vec3 = tuple[float, float, float]
@@ -173,6 +174,7 @@ class Scene(Record):
     field_dir: str = str(FIELD_DIR)
     field_appearance: FieldAppearance = 'stock'
     camera_effects_seed: Annotated[int, Field(ge=0)] | None = None
+    camera_effects: CameraEffects | None = None
     calibration: Calibration | None = Field(default_factory=default_calibration)
     robot_xy_heading: Vec3 = (2, 4, 0)
     pieces: list[Piece] = Field(default_factory=lambda: [default_cone()])
@@ -180,10 +182,15 @@ class Scene(Record):
     ambient: Vec3 = (0.03, 0.03, 0.03)
     render_settings: RenderSettings = Field(default_factory=RenderSettings)
     distortion: bool = True
-    inspect_target: Vec3 = (8.27, 4, 0)
-    inspect_yaw: float = 225
-    inspect_pitch: Annotated[float, Field(ge=-89, le=89)] = 35
-    inspect_distance: PositiveFloat = 15
+
+    @model_validator(mode='before')
+    @classmethod
+    def discard_legacy_inspection_settings(cls, value: object) -> object:
+        # Version 1 scene exports originally included editor camera settings.
+        if isinstance(value, dict):
+            legacy = {'inspect_target', 'inspect_yaw', 'inspect_pitch', 'inspect_distance'}
+            return {key: item for key, item in value.items() if key not in legacy}
+        return value
 
 
 def load_scene(path: Path) -> Scene:

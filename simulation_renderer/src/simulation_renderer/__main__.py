@@ -3,31 +3,12 @@ from __future__ import annotations
 import argparse
 from os.path import relpath
 from pathlib import Path
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from .cli_config import DEFAULT_CONFIG_PATH, load_cli_defaults
+from .cli_config import DEFAULT_CONFIG_PATH, GenerateDefaults, load_cli_defaults
 from .field_textures import WALL_COLORS
-from .model import Calibration, Scene, load_calibration, load_scene
+from .model import Scene, load_scene
 from .paths import RUNTIME_DIR
-
-if TYPE_CHECKING:
-    from .keypoints import LayoutKeypoints
-
-
-def _layout_keypoints(no_keypoints: bool, path: Path | None) -> LayoutKeypoints | None:
-    """Load the landmark definitions (default configs/assets.yaml); None when keypoints are disabled."""
-    if no_keypoints:
-        if path is not None:
-            raise ValueError('--no-keypoints cannot be combined with --keypoints-file')
-        return None
-    from .keypoints import LayoutKeypoints
-
-    return LayoutKeypoints.load(path)
-
-
-def _calibration(path: Path | None) -> Calibration | None:
-    return None if path is None else load_calibration(path)
 
 
 def _runtime() -> Path:
@@ -49,7 +30,7 @@ def main() -> None:
     config_parser.add_argument('--config', type=Path,
                                help=f'YAML whose keys override {relpath(DEFAULT_CONFIG_PATH)} (place before the subcommand)')
     config_args, _ = config_parser.parse_known_args()
-    parser = argparse.ArgumentParser(description='FRC field viewer, renderer, and layout generator',
+    parser = argparse.ArgumentParser(description='Offline FRC scene renderer and dataset generator',
                                      parents=[config_parser])
     try:
         defaults = load_cli_defaults(config_args.config)
@@ -57,10 +38,6 @@ def main() -> None:
         parser.error(str(error))
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('fetch-field', help='Fetch the pinned field assets')
-    view = commands.add_parser('view', help='Launch the browser viewer')
-    view.add_argument('--scene', type=Path)
-    view.add_argument('--host')
-    view.add_argument('--port', type=int)
     render = commands.add_parser('render', help='Render one scene')
     render.add_argument('--scene', type=Path)
     render.add_argument('--output', type=Path, help='Output PNG (default: render.png under runtime)')
@@ -111,66 +88,52 @@ def main() -> None:
         return
     if args.command == 'generate':
         from .layout_render import render_layouts
-        from .layouts import LayoutOptions, iter_layouts, load_geometry
-        from .model import PIECE_KINDS, PieceKind
+        from .layouts import iter_layouts, load_geometry
 
         try:
-            keypoints = _layout_keypoints(args.no_keypoints, args.keypoints_file)
-            requested: list[str] = [kind.strip() for kind in args.kinds.split(',') if kind.strip()]
-            kinds: tuple[PieceKind, ...] = tuple(kind for kind in PIECE_KINDS if kind in requested)
-            if unknown := set(requested) - set(kinds):
-                raise ValueError(f'Unknown gamepiece kinds: {", ".join(sorted(unknown))}')
-            calibration = _calibration(args.calibration)
-            options = LayoutOptions(kinds=kinds, count=args.count,
-                                    piece_count_mean=args.piece_count_mean, piece_count_std=args.piece_count_std,
-                                    robot_length=args.robot_length, robot_width=args.robot_width, seed=args.seed,
-                                    min_visible=args.min_visible, max_distance=args.max_distance,
-                                    calibration=calibration)
+            settings = GenerateDefaults.model_validate({key: getattr(args, key) for key in GenerateDefaults.model_fields})
+            options, keypoints = settings.layout_inputs()
             runtime = _runtime()
-            destination = args.output or runtime / f'dataset-{uuid4().hex}'
+            destination = settings.output or runtime / f'dataset-{uuid4().hex}'
             layouts = iter_layouts(options, load_geometry(runtime), keypoints)
-            print(render_layouts(layouts, options.count, destination, keypoints, kinds, name=args.name,
-                                 dataset_name=args.dataset_name, manifest_name=args.manifest_name,
-                                 calibration=calibration, val_fraction=args.val_fraction, validation=args.validation,
-                                 field_appearance=args.field_appearance, samples_per_pixel=args.samples_per_pixel,
-                                 plywood_probability=args.plywood_probability, camera_effects=args.camera_effects,
-                                 seed=args.seed))
+            print(render_layouts(layouts, options.count, destination, keypoints, options.kinds, name=settings.name,
+                                 dataset_name=settings.dataset_name, manifest_name=settings.manifest_name,
+                                 calibration=options.calibration, val_fraction=settings.val_fraction,
+                                 validation=settings.validation, field_appearance=settings.field_appearance,
+                                 samples_per_pixel=settings.samples_per_pixel,
+                                 plywood_probability=settings.plywood_probability, camera_effects=settings.camera_effects,
+                                 seed=settings.seed, camera_effect_ranges=settings.camera_effect_ranges))
         except (OSError, ValueError, RuntimeError) as error:
             generate.error(str(error))
         return
     _runtime()
-    if args.command == 'view':
-        from .app import launch
-        state = load_scene(args.scene) if args.scene else Scene()
-        launch(state, args.host, args.port)
-    else:
-        from .camera import ImageProjector
-        from .keypoints import KeypointManifest, SceneLandmarks
-        from .renderer import RenderService
+    from .camera import ImageProjector
+    from .keypoints import KeypointManifest, SceneLandmarks
+    from .renderer import RenderService
 
+    try:
+        destination: Path = args.output or Path(relpath(RUNTIME_DIR / 'render.png'))
+        state = load_scene(args.scene) if args.scene else Scene()
+        calibration = state.calibration
+        if calibration is None:
+            raise ValueError('Load a combined camera JSON to render the robot camera')
+        manifest: KeypointManifest | None = None
+        if not args.no_keypoints:
+            landmarks = SceneLandmarks.from_scene(state)
+            classes = sorted({name for _, name in landmarks.labels})
+            image = landmarks.annotate(state, ImageProjector(calibration, state.distortion), destination.name,
+                                       {name: index for index, name in enumerate(classes)})
+            manifest = KeypointManifest(classes=classes, images=[image])
+        service = RenderService()
         try:
-            destination: Path = args.output or Path(relpath(RUNTIME_DIR / 'render.png'))
-            state = load_scene(args.scene) if args.scene else Scene()
-            calibration = state.calibration
-            if calibration is None:
-                raise ValueError('Load a combined camera JSON to render the robot camera')
-            manifest: KeypointManifest | None = None
-            if not args.no_keypoints:
-                landmarks = SceneLandmarks.from_scene(state)
-                classes = sorted({name for _, name in landmarks.labels})
-                image = landmarks.annotate(state, ImageProjector(calibration, state.distortion), destination.name,
-                                           {name: index for index, name in enumerate(classes)})
-                manifest = KeypointManifest(classes=classes, images=[image])
-            service = RenderService()
-            try:
-                service.executor.submit(service.export, state, destination).result()
-            finally:
-                service.executor.shutdown()
-            if manifest is not None:
-                manifest.write(destination.with_suffix('.keypoints.json'))
-            print(destination)
-        except (OSError, ValueError, RuntimeError) as error:
-            render.error(str(error))
+            service.executor.submit(service.export, state, destination).result()
+        finally:
+            service.executor.shutdown()
+        if manifest is not None:
+            manifest.write(destination.with_suffix('.keypoints.json'))
+        print(destination)
+    except (OSError, ValueError, RuntimeError) as error:
+        render.error(str(error))
 
 
 if __name__ == '__main__':

@@ -4,6 +4,8 @@ from pathlib import Path
 from random import Random
 
 from .camera import ImageProjector, camera_pose
+from .camera_effect_parameters import CameraEffectRanges
+from .camera_effects import sample_camera_effects
 from .field_textures import WALL_COLORS
 from .keypoints import KeypointManifest, LayoutKeypoints, PieceKind, SceneLandmarks
 from .layouts import Layout
@@ -24,7 +26,8 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
                    manifest_name: str = 'keypoints', calibration: Calibration | None = None,
                    val_fraction: float = .05, validation: bool = False,
                    field_appearance: DatasetAppearance = 'stock', samples_per_pixel: int = 256,
-                   plywood_probability: float = 1.0, camera_effects: bool = False, seed: int | None = None) -> Path:
+                   plywood_probability: float = 1.0, camera_effects: bool = False, seed: int | None = None,
+                   camera_effect_ranges: CameraEffectRanges | None = None) -> Path:
     """Render ``total`` layouts as they are produced. The last ``val_fraction`` of them form the val split.
 
     ``keypoints=None`` disables keypoints entirely: only images, boxes and the detection dataset are written.
@@ -39,6 +42,7 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
     palettes = tuple(WALL_COLORS)
     wall_rng = Random(seed)
     camera_rng = Random(None if seed is None else seed + 1)
+    ranges = camera_effect_ranges if camera_effect_ranges is not None else CameraEffectRanges()
     name, dataset_name, manifest_name = map(output_name, (name, dataset_name, manifest_name))
     if output.exists() or output.is_symlink():
         raise FileExistsError(f'Output directory already exists: {output}')
@@ -89,8 +93,10 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
             if wall_rng.random() >= plywood_probability:
                 appearance = 'stock'
             effects_seed = camera_rng.getrandbits(32) if camera_effects else None
+            effects = None if effects_seed is None else sample_camera_effects(effects_seed, ranges)
             scene = Scene(calibration=calibration, pieces=pieces, robot_xy_heading=layout.robot_pose,
-                          field_appearance=appearance, render_settings=render_settings, camera_effects_seed=effects_seed)
+                          field_appearance=appearance, render_settings=render_settings,
+                          camera_effects_seed=effects_seed, camera_effects=effects)
             landmarks = SceneLandmarks.from_scene(scene) if keypoints is not None else None
             instances: list[PoseInstance] = []
             offset = 0

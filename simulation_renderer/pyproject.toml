@@ -6,10 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "simulation-renderer"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["sapien==3.0.3", "nicegui==4.0.0", "numpy>=1.26", "opencv-python-headless>=4.10", "Pillow>=10", "pydantic>=2", "PyYAML>=6", "trimesh>=4"]
+dependencies = ["sapien==3.0.3", "numpy>=1.26", "opencv-python-headless>=4.10", "Pillow>=10", "pydantic>=2", "PyYAML>=6", "trimesh>=4"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyright>=1.1.400"]
+training = ["plotext>=6.1,<7"]
 
 [project.scripts]
 simulation-renderer = "simulation_renderer.__main__:main"
@@ -20,7 +21,7 @@ include = ["simulation_renderer*"]
 
 [tool.pyright]
 include = ["src", "tests", "../training"]
-# Diagnostic scripts import their sibling helpers (common.py) as top-level modules.
-extraPaths = ["../training/diagnostics"]
+# Directly executable training and diagnostic scripts import sibling modules.
+extraPaths = ["../training", "../training/diagnostics"]
 typeCheckingMode = "basic"
 pythonVersion = "3.11"

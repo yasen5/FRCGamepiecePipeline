@@ -1,0 +1,29 @@
+# Camera effect ranges for offline dataset generation.
+generate:
+  camera_effects: true
+  camera_effect_ranges:
+    exposure: [0.9, 1.4]
+    focus_sigma_px: [0, 0.5]
+    motion_probability: 0.35
+    motion_length_px: [0, 6]
+    motion_angle_deg: [0, 0.001]
+    glare_probability: 0.2
+    glare_angle_deg: [0, 180]
+    glare_count: [1, 6]
+    glare_lamp:
+      x_fraction: [-0.25, 1.25]
+      y_fraction: [-0.25, 1.25]
+      length_fraction: [0, 0.8]
+      streak_sigma_px: [0, 6]
+      halo_sigma_px: [0, 20]
+      streak_strength: [0, 1]
+      wide_streak_strength: [0, 0.5]
+      halo_strength: [0, 1]
+      core_sigma_px: [0, 5]
+      core_strength: [0, 2]
+    white_balance_red: [0.9, 1.1]
+    white_balance_green: [0.9, 1.1]
+    white_balance_blue: [0.9, 1.1]
+    read_noise: [0, 0.06]
+    shot_noise: [0, 0.09]
+    color_noise: [0, 0.05]
