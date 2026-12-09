@@ -120,6 +120,12 @@ def read_dataset(path: Path) -> DatasetSplits:
     raise ValueError(f"Expected renderer keypoint YAML or JSON, got {path}")
 
 
+def image_to_tensor(source: Image.Image, size: tuple[int, int]) -> Tensor:
+    """Resize to (width, height) and return CHW RGB values in [0, 1]."""
+    image = source.convert("RGB").resize(size, Image.Resampling.BILINEAR)
+    return torch.from_numpy(np.array(image)).permute(2, 0, 1).float().div_(255)
+
+
 class KeypointDataset(Dataset[tuple[Tensor, Tensor]]):
     """Return an RGB image and its variable-length (x, y) points in resized pixels."""
 
@@ -133,8 +139,7 @@ class KeypointDataset(Dataset[tuple[Tensor, Tensor]]):
     def __getitem__(self, index: int) -> tuple[Tensor, Tensor]:
         frame = self.frames[index]
         with Image.open(frame.image) as source:
-            image = source.convert("RGB").resize(self.size, Image.Resampling.BILINEAR)
-            pixels = torch.from_numpy(np.array(image)).permute(2, 0, 1).float().div_(255)
+            pixels = image_to_tensor(source, self.size)
         points = torch.tensor(frame.points, dtype=torch.float32).reshape(-1, 2)
         points *= points.new_tensor(self.size)
         return pixels, points

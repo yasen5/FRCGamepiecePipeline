@@ -5,6 +5,17 @@ EMA_NEW_WEIGHT = 0.1  # literature weight, maybe do 0.01?
 BATCHNORM_EPSILON = 1e-5
 
 
+def _initialize_he(module: nn.Module) -> None:
+    if isinstance(module, (nn.Conv2d, nn.ConvTranspose2d)):
+        nn.init.kaiming_normal_(
+            module.weight,
+            mode="fan_in",
+            nonlinearity="relu",
+        )
+        if module.bias is not None:
+            nn.init.zeros_(module.bias)
+
+
 class BatchNorm(nn.Module):
     mu_ema: torch.Tensor
     var_ema: torch.Tensor
@@ -131,6 +142,9 @@ class UNet(nn.Module):
             padding=int((final_maxpool_resolution - 1) // 2),
         )
         self.conf_threshold = conf_threshold
+        for module in self.modules():
+            if module is not self.conv_head:
+                _initialize_he(module)
 
     def forward_heatmap(self, image: torch.Tensor) -> torch.Tensor:
         encoder_skip_outputs = []

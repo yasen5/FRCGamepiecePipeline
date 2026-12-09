@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 from collections import deque
 from collections.abc import Callable, Generator, Iterable, Iterator
@@ -34,6 +35,7 @@ BatchLoss = Callable[[Tensor, Tensor], Tensor]
 FloatArray = NDArray[np.float32]
 CudaEvent = torch.cuda.Event | torch.Event
 PLOT_REFRESH_SECONDS = 5.0
+VALIDATION_EXAMPLE_COUNT = 3
 
 
 @dataclass(frozen=True)
@@ -272,6 +274,7 @@ def run_batches(
     device: torch.device,
     optimizer: torch.optim.Optimizer,
     reporter: LossReporter,
+    on_epoch_end: Callable[[int], None],
 ) -> None:
     compute = torch.cuda.current_stream(device)
     transfer = torch.cuda.Stream(device)
@@ -323,6 +326,8 @@ def run_batches(
                     ready.synchronize()
             in_flight.append((compute.record_event(), host_batch, gpu_batch))
             report_losses(pending_losses, reporter)
+            if complete and (not split.training or not reporter.has_validation):
+                on_epoch_end(split.epoch)
     finally:
         # Finish outstanding transfers and computation before releasing batch storage.
         transfer.synchronize()
@@ -330,11 +335,54 @@ def run_batches(
     report_losses(pending_losses, reporter)
 
 
+def save_validation_examples(
+    checkpoint: Path, images: Iterable[Path], reporter: LossReporter
+) -> None:
+    script = Path(__file__).with_name("infer_keypoint_detector.py")
+    output_dir = checkpoint.with_name(f"{checkpoint.stem}-validation")
+    for index, image in enumerate(images, 1):
+        try:
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--checkpoint",
+                    str(checkpoint),
+                    "--output-dir",
+                    str(output_dir),
+                    "--output-name",
+                    f"{index:02d}-{image.stem}",
+                    "--",
+                    str(image),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            detail = (
+                error.stderr.strip()
+                if isinstance(error, subprocess.CalledProcessError)
+                else str(error)
+            )
+            write_log(
+                reporter.log, f"Could not save validation preview for {image}: {detail}"
+            )
+        else:
+            write_log(
+                reporter.log,
+                f"Saved validation preview for {image} in {output_dir}",
+                display=not reporter.live,
+            )
+
+
 class TrainingArgs(argparse.Namespace):
     detector: str
     data: Path
     output: Path
     epochs: int
+    save_every: int | None
     batch_size: int
     width: int
     height: int
@@ -365,6 +413,12 @@ def parse_args() -> TrainingArgs:
         help="Checkpoint path. The training log is appended to <output>.log.",
     )
     parser.add_argument("--epochs", type=positive_int, default=10)
+    parser.add_argument(
+        "--save-every",
+        type=positive_int,
+        metavar="N",
+        help="Save a checkpoint and up to three validation previews every N epochs.",
+    )
     parser.add_argument("--batch-size", type=positive_int, default=32)
     parser.add_argument(
         "--workers", type=positive_int, default=4, help="Batch preparation threads"
@@ -412,6 +466,30 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
     optimizer = torch.optim.AdamW(detector.model.parameters(), lr=args.learning_rate)
     schedule = schedule_splits(train, val, args.epochs, args.batch_size)
     reporter = LossReporter(has_validation=bool(splits.val), log=log)
+
+    def save_checkpoint(path: Path) -> None:
+        torch.save(
+            {
+                "detector": args.detector,
+                "image_size": size,
+                "model_state_dict": detector.model.state_dict(),
+            },
+            path,
+        )
+
+    def save_periodic_checkpoint(epoch: int) -> None:
+        if args.save_every is not None and epoch % args.save_every == 0:
+            path = args.output.with_name(
+                f"{args.output.stem}-epoch-{epoch}{args.output.suffix}"
+            )
+            save_checkpoint(path)
+            write_log(log, f"Saved checkpoint to {path}", display=not reporter.live)
+            save_validation_examples(
+                path,
+                (frame.image for frame in splits.val[:VALIDATION_EXAMPLE_COUNT]),
+                reporter,
+            )
+
     write_log(log, f"Preparing the first batch with {args.workers} data workers")
     with ThreadPoolExecutor(
         max_workers=args.workers, thread_name_prefix="keypoint-batch"
@@ -422,18 +500,18 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
             write_log(
                 log, f"Starting {args.epochs} epochs with batch size {args.batch_size}"
             )
-            run_batches(detector, chain((first,), batches), device, optimizer, reporter)
+            run_batches(
+                detector,
+                chain((first,), batches),
+                device,
+                optimizer,
+                reporter,
+                save_periodic_checkpoint,
+            )
         finally:
             batches.close()
 
-    torch.save(
-        {
-            "detector": args.detector,
-            "image_size": size,
-            "model_state_dict": detector.model.state_dict(),
-        },
-        args.output,
-    )
+    save_checkpoint(args.output)
     write_log(log, f"Saved checkpoint to {args.output}")
 
 
