@@ -132,7 +132,7 @@ class UNet(nn.Module):
         )
         self.conf_threshold = conf_threshold
 
-    def forward(self, image):
+    def forward_heatmap(self, image: torch.Tensor) -> torch.Tensor:
         encoder_skip_outputs = []
         x = image
         for layer in self.encoder:
@@ -141,8 +141,10 @@ class UNet(nn.Module):
         x = self.bottleneck(x)
         for layer in self.decoder:
             x = layer(x, encoder_skip_outputs.pop())
-        x = self.conv_head(x)
-        logits = nn.functional.sigmoid(x)
+        return torch.sigmoid(self.conv_head(x))
+
+    def forward(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logits = self.forward_heatmap(image)
         maxpooled = self.final_maxpool(logits)
         x = (logits >= self.conf_threshold) & (logits == maxpooled)
         return x.nonzero(), logits

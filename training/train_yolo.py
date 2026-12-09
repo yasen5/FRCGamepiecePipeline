@@ -20,7 +20,7 @@ def parse_args() -> TrainingArgs:
         help="YOLO dataset YAML file",
     )
     parser.add_argument(
-        "config_path", help="Ultralytics training YAML file", required=True
+        "--config_path", help="Ultralytics training YAML file", required=True
     )
     parser.add_argument(
         "--save-period",
