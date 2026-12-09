@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
+import sys
 from collections import deque
 from collections.abc import Callable, Generator, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from itertools import chain, islice
+from math import isfinite
 from pathlib import Path
+from time import monotonic
+from traceback import format_exc
+from typing import TextIO
 
 import numpy as np
+import plotext
 import torch
 from numpy.typing import NDArray
 from torch import Tensor, nn
@@ -24,6 +33,7 @@ from unet import UNet
 BatchLoss = Callable[[Tensor, Tensor], Tensor]
 FloatArray = NDArray[np.float32]
 CudaEvent = torch.cuda.Event | torch.Event
+PLOT_REFRESH_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -35,6 +45,7 @@ class Detector:
 @dataclass(frozen=True)
 class Split:
     description: str
+    epoch: int
     training: bool
     batch_count: int
     sample_count: int
@@ -51,10 +62,12 @@ class SplitLoss:
     split: Split
     value: Tensor
     ready: CudaEvent
+    samples_seen: int
+    redraw: bool
 
 
 def unet_loss(model: UNet, images: Tensor, heatmaps: Tensor) -> Tensor:
-    return F.binary_cross_entropy_with_logits(model.forward_heatmap(images), heatmaps)
+    return F.binary_cross_entropy(model.forward_heatmap(images), heatmaps)
 
 
 def build_unet() -> Detector:
@@ -115,6 +128,7 @@ def schedule_splits(
             name = "train" if training else "val"
             split = Split(
                 f"Epoch {epoch}/{epochs} {name}",
+                epoch,
                 training,
                 (sample_count + batch_size - 1) // batch_size,
                 sample_count,
@@ -149,13 +163,106 @@ def prefetch_batches(
             future.cancel()
 
 
-def report_losses(pending: deque[SplitLoss]) -> None:
+def write_log(log: TextIO, message: str, *, display: bool = True) -> None:
+    print(message, file=log, flush=True)
+    if display:
+        print(message, flush=True)
+
+
+class LossReporter:
+    def __init__(self, has_validation: bool, log: TextIO) -> None:
+        self.live = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+        self.has_validation = has_validation
+        self.log = log
+        self.train_losses: list[float] = []
+        self.validation_losses: list[float] = []
+        self.messages: list[str] = []
+        self.terminal_size: os.terminal_size | None = None
+        self.chart_rows = 0
+        self.next_refresh_at = 0.0
+
+    def should_redraw(self, split: Split, complete: bool) -> bool:
+        return self.live and (
+            (complete and (not split.training or not self.has_validation))
+            or monotonic() >= self.next_refresh_at
+        )
+
+    def report(
+        self, split: Split, samples_seen: int, loss: float, redraw: bool
+    ) -> None:
+        if samples_seen == split.sample_count:
+            message = (
+                f"{split.description} | {split.batch_count} batches | loss={loss:.4f}"
+            )
+            write_log(self.log, message, display=not self.live)
+            if not self.live:
+                return
+
+            history = self.train_losses if split.training else self.validation_losses
+            history.append(loss)
+            self.messages.append(message)
+        if redraw:
+            self.draw(split, samples_seen, loss)
+            self.next_refresh_at = monotonic() + PLOT_REFRESH_SECONDS
+
+    def draw(self, split: Split, samples_seen: int, loss: float) -> None:
+        size = shutil.get_terminal_size()
+        # A resize can reflow the old chart, so only overwrite it at the same size.
+        if self.chart_rows and size == self.terminal_size:
+            print(f"\x1b[{self.chart_rows}F\x1b[J", end="")
+        if self.messages:
+            print(*self.messages, sep="\n", flush=True)
+            self.messages.clear()
+        self.terminal_size = size
+        self.chart_rows = 0
+        if size.columns < 40 or size.lines < 12:
+            return
+
+        figure = plotext.figure
+        figure.clear()
+        figure.plot_size(size.columns - 1, size.lines - 2)
+        partial = samples_seen < split.sample_count
+        title = "Keypoint detector loss"
+        if partial:
+            title = (
+                f"{split.description} | {samples_seen}/{split.sample_count} images "
+                f"| loss {loss:.4f}"
+            )
+        figure.title(title)
+        figure.label("Epoch", "x")
+        figure.label("Loss", "y")
+        tick_step = max(1, (split.epoch + 5) // 6)
+        ticks = list(range(0, split.epoch + 1, tick_step))
+        figure.ruler("x").lim(0, split.epoch).ticks(ticks)
+        for training, label, losses in (
+            (True, "Train loss", self.train_losses),
+            (False, "Validation loss", self.validation_losses),
+        ):
+            points = [
+                (float(epoch), value)
+                for epoch, value in enumerate(losses, 1)
+                if isfinite(value)
+            ]
+            if partial and training == split.training and isfinite(loss):
+                epoch_progress = split.epoch - 1 + samples_seen / split.sample_count
+                points.append((epoch_progress, loss))
+            if points:
+                epochs, values = zip(*points)
+                signal = figure.signal(epochs, values, marker="braille")
+                figure.draw(signal.lines().label(label))
+        chart: str = str(figure.build())
+        self.chart_rows = chart.count("\n")
+        print(chart, end="", flush=True)
+
+
+def report_losses(pending: deque[SplitLoss], reporter: LossReporter) -> None:
     while pending and pending[0].ready.query():
         result = pending.popleft()
-        print(
-            f"{result.split.description} | {result.split.batch_count} batches | "
-            f"loss={result.value.item() / result.split.sample_count:.4f}",
-            flush=True,
+        reporter.report(
+            result.split,
+            result.samples_seen,
+            result.value.item() / result.samples_seen,
+            result.redraw,
         )
 
 
@@ -164,6 +271,7 @@ def run_batches(
     batches: Iterable[tuple[Split, Batch]],
     device: torch.device,
     optimizer: torch.optim.Optimizer,
+    reporter: LossReporter,
 ) -> None:
     compute = torch.cuda.current_stream(device)
     transfer = torch.cuda.Stream(device)
@@ -171,7 +279,7 @@ def run_batches(
     pending_losses: deque[SplitLoss] = deque()
     active_split: Split | None = None
     loss_sum = torch.zeros((), device=device)
-    batch_index = 0
+    samples_seen = 0
     try:
         for split, host_batch in batches:
             # Keep two already submitted steps available while reclaiming the oldest slot.
@@ -190,7 +298,7 @@ def run_batches(
                 active_split = split
                 detector.model.train(split.training)
                 loss_sum.zero_()
-                batch_index = 0
+                samples_seen = 0
 
             with torch.set_grad_enabled(split.training):
                 if split.training:
@@ -199,19 +307,27 @@ def run_batches(
                 if split.training:
                     loss.backward()
                     optimizer.step()
-            loss_sum.add_(loss.detach(), alpha=len(host_batch.images))
-            batch_index += 1
-            if batch_index == split.batch_count:
+            batch_size = len(host_batch.images)
+            loss_sum.add_(loss.detach(), alpha=batch_size)
+            samples_seen += batch_size
+            complete = samples_seen == split.sample_count
+            redraw = reporter.should_redraw(split, complete)
+            if complete or redraw:
                 value = torch.empty((), dtype=loss_sum.dtype, pin_memory=True)
                 value.copy_(loss_sum, non_blocking=True)
-                pending_losses.append(SplitLoss(split, value, compute.record_event()))
+                ready = compute.record_event()
+                pending_losses.append(
+                    SplitLoss(split, value, ready, samples_seen, redraw)
+                )
+                if redraw:
+                    ready.synchronize()
             in_flight.append((compute.record_event(), host_batch, gpu_batch))
-            report_losses(pending_losses)
+            report_losses(pending_losses, reporter)
     finally:
         # Finish outstanding transfers and computation before releasing batch storage.
         transfer.synchronize()
         compute.synchronize()
-    report_losses(pending_losses)
+    report_losses(pending_losses, reporter)
 
 
 class TrainingArgs(argparse.Namespace):
@@ -243,7 +359,10 @@ def parse_args() -> TrainingArgs:
         help="Renderer keypoint YAML or JSON manifest",
     )
     parser.add_argument(
-        "--output", type=Path, default=Path("runs/keypoint_detector.pt")
+        "--output",
+        type=Path,
+        default=Path("runs/keypoint_detector.pt"),
+        help="Checkpoint path. The training log is appended to <output>.log.",
     )
     parser.add_argument("--epochs", type=positive_int, default=10)
     parser.add_argument("--batch-size", type=positive_int, default=32)
@@ -263,11 +382,13 @@ def parse_args() -> TrainingArgs:
     return parser.parse_args(namespace=TrainingArgs())
 
 
-def main() -> None:
+def train_detector(args: TrainingArgs, log: TextIO) -> None:
+    write_log(log, "Checking for a CUDA device")
     if not torch.cuda.is_available():
         raise SystemExit("Unable to find CUDA device")
     device = torch.device("cuda")
-    args = parse_args()
+    write_log(log, f"Using {torch.cuda.get_device_name(device)}")
+    write_log(log, f"Reading dataset from {args.data}")
     try:
         splits = read_dataset(args.data)
     except (OSError, ValueError, YAMLError) as error:
@@ -276,25 +397,35 @@ def main() -> None:
         raise SystemExit(f"No training images in {args.data}")
 
     size = (args.width, args.height)
+    write_log(
+        log,
+        f"Found {len(splits.train)} training and {len(splits.val)} validation images. "
+        f"Training size is {args.width}×{args.height}.",
+    )
     train = KeypointDataset(splits.train, size)
     val = KeypointDataset(splits.val, size)
     torch.set_num_threads(1)
 
+    write_log(log, f"Initializing {args.detector} and the AdamW optimizer")
     detector = DETECTORS[args.detector]()
     detector.model.to(device)
     optimizer = torch.optim.AdamW(detector.model.parameters(), lr=args.learning_rate)
     schedule = schedule_splits(train, val, args.epochs, args.batch_size)
+    reporter = LossReporter(has_validation=bool(splits.val), log=log)
+    write_log(log, f"Preparing the first batch with {args.workers} data workers")
     with ThreadPoolExecutor(
         max_workers=args.workers, thread_name_prefix="keypoint-batch"
     ) as executor:
         batches = prefetch_batches(executor, schedule, args.workers + 2)
         try:
             first = next(batches)
-            run_batches(detector, chain((first,), batches), device, optimizer)
+            write_log(
+                log, f"Starting {args.epochs} epochs with batch size {args.batch_size}"
+            )
+            run_batches(detector, chain((first,), batches), device, optimizer, reporter)
         finally:
             batches.close()
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "detector": args.detector,
@@ -303,7 +434,25 @@ def main() -> None:
         },
         args.output,
     )
-    print(f"Saved checkpoint to {args.output}")
+    write_log(log, f"Saved checkpoint to {args.output}")
+
+
+def main() -> None:
+    args = parse_args()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    log_path = args.output.with_name(f"{args.output.name}.log")
+    with log_path.open("a", encoding="utf-8") as log:
+        started_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        write_log(log, f"Training run started at {started_at}", display=False)
+        write_log(log, f"Saving training log to {log_path}")
+        try:
+            train_detector(args, log)
+        except SystemExit as error:
+            write_log(log, str(error), display=False)
+            raise
+        except (Exception, KeyboardInterrupt):
+            write_log(log, format_exc().rstrip(), display=False)
+            raise
 
 
 if __name__ == "__main__":
