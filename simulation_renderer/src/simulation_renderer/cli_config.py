@@ -40,6 +40,7 @@ class GenerateDefaults(_Section):
     min_visible: int
     max_distance: float | None  # meters
     kinds: str
+    fallen_probability: UnitFloat
     output: Path | None
     name: str
     dataset_name: str
@@ -71,7 +72,8 @@ class GenerateDefaults(_Section):
                              piece_count_std=self.piece_count_std, robot_length=self.robot_length,
                              robot_width=self.robot_width, seed=self.seed, min_visible=self.min_visible,
                              max_distance=self.max_distance, calibration=calibration,
-                             max_other_robots=self.max_other_robots), keypoints
+                             max_other_robots=self.max_other_robots,
+                             fallen_probability=self.fallen_probability), keypoints
 
 
 class CliDefaults(_Section):

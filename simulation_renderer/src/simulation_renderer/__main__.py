@@ -59,6 +59,8 @@ def main() -> None:
                           help='Maximum XY distance from the camera to a counted gamepiece center')
     generate.add_argument('--kinds',
                           help='Comma-separated gamepiece kinds to sample with equal probability (cone, cube, coral)')
+    generate.add_argument('--fallen-probability', type=float,
+                          help='Probability that a sampled gamepiece is fallen (default: 0.9)')
     generate.add_argument('--output', type=Path, help='New output directory (default: fresh directory under runtime)')
     generate.add_argument('--name', help='Filename prefix for rendered images and their labels')
     generate.add_argument('--dataset-name', help='Filename stem for the dataset YAML')

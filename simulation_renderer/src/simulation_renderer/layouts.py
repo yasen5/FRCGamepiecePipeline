@@ -76,12 +76,15 @@ class LayoutOptions:
     # Camera used for the visibility check; None is the default left camera.
     calibration: Calibration | None = None
     max_other_robots: int = 2
+    fallen_probability: float = .9
 
     def __post_init__(self) -> None:
         if not self.kinds or any(kind not in PIECE_KINDS for kind in self.kinds):
             raise ValueError(f'Gamepiece kinds must be a nonempty subset of {", ".join(PIECE_KINDS)}')
         if self.max_other_robots not in (0, 1, 2):
             raise ValueError('Maximum other robots must be 0, 1, or 2')
+        if not 0 <= self.fallen_probability <= 1:
+            raise ValueError('Fallen probability must be in [0, 1]')
         if self.min_visible < 0:
             raise ValueError('Minimum visible gamepieces must be nonnegative')
         if self.max_distance is not None and (not isfinite(self.max_distance) or self.max_distance < 0):
@@ -317,7 +320,7 @@ def _sample_arrangement(index: int, count: int, options: LayoutOptions, geometry
     circles: list[tuple[float, float, float]] = []
     for item in range(1, count + 1):
         kind: PieceKind = rng.choice(options.kinds)
-        stance = rng.randrange(2)
+        stance = int(rng.random() < options.fallen_probability)
         footprint = geometry.piece(kind).footprints[stance]
         radius = footprint.radius_m
         yaw = rng.random() * 360

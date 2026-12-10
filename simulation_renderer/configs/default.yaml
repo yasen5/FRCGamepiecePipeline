@@ -20,6 +20,7 @@ generate:
   min_visible: 3 # (int) minimum gamepieces visible in every camera view
   max_distance: 6.0 # (float, optional) max XY distance in meters from the camera to a counted piece; null is uncapped
   kinds: cone,cube # (str) comma-separated gamepiece kinds to sample (cone, cube, coral)
+  fallen_probability: 0.9 # probability that a sampled gamepiece is fallen
   output: null # (path, optional) new output directory; null creates a fresh directory under ../runtime
   name: frame # (str) filename prefix for rendered images and their labels
   dataset_name: dataset # (str) filename stem for the dataset YAML
