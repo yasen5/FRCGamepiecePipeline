@@ -10,7 +10,7 @@ dependencies = ["sapien==3.0.3", "numpy>=1.26", "opencv-python-headless>=4.10", 
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyright>=1.1.400"]
-training = ["plotext>=6.1,<7"]
+training = ["plotext>=6.1,<7", "scipy>=1.13"]
 
 [project.scripts]
 simulation-renderer = "simulation_renderer.__main__:main"
@@ -20,7 +20,7 @@ where = ["src"]
 include = ["simulation_renderer*"]
 
 [tool.pyright]
-include = ["src", "tests", "../training"]
+include = ["src", "tests", "../training", "../labeling", "../misc_scripts"]
 # Directly executable training and diagnostic scripts import sibling modules.
 extraPaths = ["src", "../training", "../training/diagnostics"]
 typeCheckingMode = "basic"
