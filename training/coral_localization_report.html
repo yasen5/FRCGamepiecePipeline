@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coral-relative localization</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #14191f; color: #eef2f6; }
+  body { max-width: 1480px; margin: auto; padding: 1.5rem; }
+  h1 { font-size: 1.7rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1rem; margin: 0 0 .65rem; }
+  p { margin: .5rem 0; }
+  .muted { color: #b2bfcc; }
+  .panels { display: grid; grid-template-columns: 1.35fr 1fr; gap: 1rem; margin-top: 1rem; }
+  section { background: #1c242d; border: 1px solid #34414f; padding: .9rem; border-radius: .5rem; min-width: 0; }
+  #camera { position: relative; background: #111820; }
+  #frame, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #map { display: block; width: 100%; height: auto; background: #080d15; }
+  #frame-slider { width: 100%; accent-color: #58d7eb; margin: .6rem 0; }
+  #time-label, #pose { font-variant-numeric: tabular-nums; }
+  .key { display: flex; gap: .9rem; flex-wrap: wrap; font-size: .87rem; }
+  .predicted { color: #58d7eb; }
+  .fitted { color: #f5bf68; }
+  @media (max-width: 760px) { .panels { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <h1>Coral-relative localization</h1>
+  <p id="summary" class="muted"></p>
+  <p id="calibration" class="muted"></p>
+  <section>
+    <label id="time-label" for="frame-slider">Frame</label>
+    <input id="frame-slider" type="range" min="0" value="0" step="1">
+    <p id="pose" aria-live="polite"></p>
+  </section>
+  <div class="panels">
+    <section>
+      <h2>Camera view</h2>
+      <div id="camera">
+        <img id="frame" alt="Recorded camera frame">
+        <svg id="overlay" aria-hidden="true"></svg>
+      </div>
+      <p class="key"><span class="predicted">● Selected peaks</span><span class="muted">○ Other peaks</span><span class="fitted">× Fitted endpoints</span></p>
+    </section>
+    <section>
+      <h2>Robot trajectory relative to the coral</h2>
+      <canvas id="map" width="640" height="480" aria-label="Overhead trajectory in meters, centered on the coral"></canvas>
+      <p class="key"><span class="predicted">■ Robot (white edge faces forward)</span><span class="fitted">━ Coral</span><span class="muted">━ Trajectory</span></p>
+    </section>
+  </div>
+</main>
+<script type="application/json" id="report-data"><!-- REPORT_DATA --></script>
+<script>
+"use strict";
+const report = JSON.parse(document.getElementById("report-data").textContent);
+const frames = report.frames;
+const slider = document.getElementById("frame-slider");
+let photo = document.getElementById("frame");
+const overlay = document.getElementById("overlay");
+const map = document.getElementById("map");
+const ctx = map.getContext("2d");
+const poses = frames.flatMap(frame => frame.pose ? [frame.pose] : []);
+const halfLength = report.coral_length_m / 2;
+slider.max = frames.length - 1;
+document.getElementById("camera").style.aspectRatio = report.width + "/" + report.height;
+overlay.setAttribute("viewBox", "0 0 " + report.width + " " + report.height);
+document.getElementById("summary").textContent =
+  report.checkpoint + " · " + poses.length + " of " + frames.length + " frames localized · " +
+  frames[0].time_s.toFixed(6) + "–" + frames.at(-1).time_s.toFixed(6) + " s log time";
+document.getElementById("calibration").textContent =
+  report.calibration + " · Confidence threshold " + report.threshold +
+  " · Reprojection RMS measures the pixel mismatch between peaks and the fitted coral.";
+
+let extentX = Math.max(halfLength, .3), extentY = .3;
+for (const pose of poses) {
+  extentX = Math.max(extentX, Math.abs(pose.x_m));
+  extentY = Math.max(extentY, Math.abs(pose.y_m));
+}
+const scale = Math.min((map.width / 2 - 78) / extentX, (map.height / 2 - 78) / extentY);
+const xScreen = x => map.width / 2 + x * scale;
+const yScreen = y => map.height / 2 - y * scale;
+
+function line(x1, y1, x2, y2, color, width) {
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+function drawMap(pose) {
+  ctx.fillStyle = "#080d15";
+  ctx.fillRect(0, 0, map.width, map.height);
+  const step = Math.max(.1, 10 ** Math.ceil(Math.log10(64 / scale)) / 2);
+  const left = -(map.width / 2 - 52) / scale;
+  const right = (map.width / 2 - 27) / scale;
+  const top = (map.height / 2 - 28) / scale;
+  const bottom = -(map.height / 2 - 52) / scale;
+  const precision = step < 1 ? 1 : 0;
+  ctx.font = "13px system-ui";
+  ctx.fillStyle = "#becbd8";
+  ctx.textAlign = "center";
+  for (let i = Math.ceil(left / step); i * step <= right; i++) {
+    const x = xScreen(i * step);
+    line(x, 28, x, map.height - 52, i ? "#263340" : "#4d6578", 1);
+    ctx.fillText((i * step).toFixed(precision), x, map.height - 32);
+  }
+  ctx.textAlign = "right";
+  for (let i = Math.ceil(bottom / step); i * step <= top; i++) {
+    const y = yScreen(i * step);
+    line(52, y, map.width - 27, y, i ? "#263340" : "#4d6578", 1);
+    ctx.fillText((i * step).toFixed(precision), 44, y + 4);
+  }
+  ctx.textAlign = "center";
+  ctx.fillText("Coral X (m)", map.width / 2, map.height - 10);
+  ctx.save();
+  ctx.translate(13, map.height / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("Coral Y (m)", 0, 0);
+  ctx.restore();
+
+  let previous = null;
+  for (const frame of frames) {
+    const current = frame.pose;
+    if (current) {
+      const x = xScreen(current.x_m), y = yScreen(current.y_m);
+      if (previous) line(xScreen(previous.x_m), yScreen(previous.y_m), x, y, "#7793a9", 1.5);
+      ctx.fillStyle = "#7793a9";
+      ctx.fillRect(x - 1, y - 1, 2, 2);
+    }
+    previous = current;
+  }
+  // A minimum marker size keeps the coral visible when the path spans several meters.
+  const coralHalfWidth = Math.max(14, halfLength * scale);
+  const coralX = xScreen(0), coralY = yScreen(0);
+  ctx.lineCap = "round";
+  line(coralX - coralHalfWidth, coralY, coralX + coralHalfWidth, coralY, "#080d15", 15);
+  line(coralX - coralHalfWidth, coralY, coralX + coralHalfWidth, coralY, "#ffd179", 9);
+  ctx.lineCap = "butt";
+  if (!pose) return;
+
+  ctx.save();
+  ctx.translate(xScreen(pose.x_m), yScreen(pose.y_m));
+  ctx.rotate(-pose.heading_deg * Math.PI / 180);
+  ctx.fillStyle = "#58d7eb";
+  ctx.fillRect(-15, -15, 30, 30);
+  ctx.strokeStyle = "#080d15";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(-15, -15, 30, 30);
+  // The robot-local +X edge marks forward, even after a quarter turn.
+  line(11, -11, 11, 11, "#080d15", 6);
+  line(11, -11, 11, 11, "#ffffff", 3);
+  ctx.restore();
+}
+
+function svgElement(tag, attributes) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  overlay.append(element);
+  return element;
+}
+
+function drawOverlay(frame) {
+  overlay.replaceChildren();
+  const radius = Math.max(4, report.width / 180);
+  if (frame.pose) {
+    const [a, b] = frame.pose.fitted_px;
+    svgElement("line", {x1: a[0], y1: a[1], x2: b[0], y2: b[1],
+                       stroke: "#f5bf68", "stroke-width": 2, "stroke-dasharray": "6 4"});
+    for (const [x, y] of frame.pose.fitted_px) {
+      svgElement("path", {d: `M ${x-radius} ${y-radius} l ${2*radius} ${2*radius}
+                             M ${x-radius} ${y+radius} l ${2*radius} ${-2*radius}`,
+                          stroke: "#f5bf68", "stroke-width": 3});
+    }
+  }
+  frame.peaks.forEach((peak, i) => {
+    const selected = frame.peaks.length >= 2 && i < 2;
+    const marker = svgElement("circle", {cx: peak.x, cy: peak.y, r: selected ? radius : radius * .65,
+                                       fill: selected ? "#58d7eb" : "none",
+                                       stroke: selected ? "#111820" : "#c4cdd6",
+                                       "stroke-width": 2});
+    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    title.textContent = "Confidence " + peak.score.toFixed(3);
+    marker.append(title);
+  });
+}
+
+let revision = 0;
+function update() {
+  const index = Number(slider.value);
+  const frame = frames[index];
+  const version = ++revision;
+  const time = `${(frame.time_s - frames[0].time_s).toFixed(3)} s elapsed · ${frame.time_s.toFixed(6)} s log time · frame ${index + 1} of ${frames.length}`;
+  document.getElementById("time-label").textContent = time;
+  slider.setAttribute("aria-valuetext", time);
+  const pose = frame.pose;
+  document.getElementById("pose").textContent = pose
+    ? `X ${pose.x_m.toFixed(2)} m · Y ${pose.y_m.toFixed(2)} m · Heading ${pose.heading_deg.toFixed(1)}° · Reprojection RMS ${pose.rms_px.toFixed(1)} px`
+    : frame.status;
+  drawMap(pose);
+
+  photo.style.visibility = "hidden";
+  overlay.replaceChildren();
+  const nextPhoto = new Image();
+  nextPhoto.id = "frame";
+  nextPhoto.alt = photo.alt;
+  nextPhoto.onload = () => {
+    if (version !== revision) return;
+    photo.replaceWith(nextPhoto);
+    photo = nextPhoto;
+    drawOverlay(frame);
+  };
+  nextPhoto.src = "data:image/jpeg;base64," + frame.image;
+}
+slider.addEventListener("input", update);
+update();
+</script>
+</html>
