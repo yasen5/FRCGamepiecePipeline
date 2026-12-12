@@ -40,6 +40,7 @@ def main() -> None:
     commands.add_parser('fetch-field', help='Fetch the pinned field assets')
     render = commands.add_parser('render', help='Render one scene')
     render.add_argument('--scene', type=Path)
+    render.add_argument('--robot-z-m', type=float, help='Robot origin height above the field floor in meters')
     render.add_argument('--output', type=Path, help='Output PNG (default: render.png under runtime)')
     render.add_argument('--no-keypoints', '--no_keypoints', action='store_true',
                         help='Skip keypoints and the keypoint manifest; otherwise every gamepiece in the scene JSON must define landmarks')
@@ -75,6 +76,7 @@ def main() -> None:
                           help='Also write copies of the images with boxes and keypoints drawn under validation/')
     generate.add_argument('--calibration', type=Path,
                           help='frc971/cos camera JSON for the robot camera (default: the left AprilTag camera)')
+    generate.add_argument('--robot-z-m', type=float, help='Robot origin height above the field floor in meters')
     generate.add_argument('--field-appearance', choices=('stock', 'varied', *WALL_COLORS),
                           help='Stock field or plywood walls; varied cycles through wood tones')
     generate.add_argument('--plywood-probability', type=float,
@@ -124,6 +126,8 @@ def main() -> None:
         calibration = state.calibration
         if calibration is None:
             raise ValueError('Load a combined camera JSON to render the robot camera')
+        if args.robot_z_m is not None:
+            calibration.robot_z_m = args.robot_z_m
         manifest: KeypointManifest | None = None
         if not args.no_keypoints:
             landmarks = SceneLandmarks.from_scene(state)

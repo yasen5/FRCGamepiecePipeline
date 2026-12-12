@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, PositiveFloat, StringConstraints, model_validator
 
 from .camera_effect_parameters import CameraEffects
 from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, resolve_scene_asset
@@ -35,6 +35,8 @@ class OtherRobot(Record):
 
 
 class Extrinsics(Record):
+    """Camera pose relative to the robot origin."""
+
     translation_x: float
     translation_y: float
     translation_z: float
@@ -62,6 +64,11 @@ class Calibration(Record):
     height: Annotated[int, Field(gt=0, le=8192)]
     extrinsics: Extrinsics
     intrinsics: Intrinsics
+    robot_z_m: FiniteFloat = 0.0  # Robot origin above the field floor.
+
+    @property
+    def camera_height_m(self) -> float:
+        return self.robot_z_m + self.extrinsics.translation_z
 
 
 class GamepiecePlacement(Record):

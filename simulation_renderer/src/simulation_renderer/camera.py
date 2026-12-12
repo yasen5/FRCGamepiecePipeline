@@ -76,7 +76,7 @@ def robot_camera_pose(pose: Vec3, calibration: Calibration) -> Matrix:
     e = calibration.extrinsics
     x, y, heading = pose
     return transform((x, y, 0), (0, 0, heading)) @ transform(
-        (e.translation_x, e.translation_y, e.translation_z),
+        (e.translation_x, e.translation_y, calibration.camera_height_m),
         (e.rotation_x, e.rotation_y, e.rotation_z))
 
 

@@ -66,7 +66,7 @@ document.getElementById("summary").textContent =
   report.checkpoint + " · " + poses.length + " of " + frames.length + " frames localized · " +
   frames[0].time_s.toFixed(6) + "–" + frames.at(-1).time_s.toFixed(6) + " s log time";
 document.getElementById("calibration").textContent =
-  report.calibration + " · Confidence threshold " + report.threshold +
+  report.calibration + " · Camera height " + report.camera_height_m.toFixed(3) + " m · Confidence threshold " + report.threshold +
   " · Reprojection RMS measures the pixel mismatch between peaks and the fitted coral.";
 
 let extentX = Math.max(halfLength, .3), extentY = .3;

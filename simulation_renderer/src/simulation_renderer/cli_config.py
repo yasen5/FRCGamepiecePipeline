@@ -4,11 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 import yaml
 
 from .camera_effect_parameters import CameraEffectRanges
-from .model import PIECE_KINDS, DatasetAppearance, PieceKind, UnitFloat, load_calibration
+from .model import PIECE_KINDS, DatasetAppearance, PieceKind, UnitFloat, default_calibration, load_calibration
 from .paths import PROJECT_DIR
 
 if TYPE_CHECKING:
@@ -27,6 +27,7 @@ class RenderDefaults(_Section):
     scene: Path | None
     output: Path | None
     no_keypoints: bool
+    robot_z_m: FiniteFloat | None = None
 
 
 class GenerateDefaults(_Section):
@@ -50,6 +51,7 @@ class GenerateDefaults(_Section):
     keypoints_file: Path | None
     validation: bool
     calibration: Path | None
+    robot_z_m: FiniteFloat | None = None
     field_appearance: DatasetAppearance
     samples_per_pixel: int
     plywood_probability: UnitFloat
@@ -68,6 +70,9 @@ class GenerateDefaults(_Section):
         if unknown := requested - set(kinds):
             raise ValueError(f'Unknown gamepiece kinds: {", ".join(sorted(unknown))}')
         calibration = None if self.calibration is None else load_calibration(self.calibration)
+        if self.robot_z_m is not None:
+            calibration = calibration or default_calibration()
+            calibration.robot_z_m = self.robot_z_m
         return LayoutOptions(kinds=kinds, count=self.count, piece_count_mean=self.piece_count_mean,
                              piece_count_std=self.piece_count_std, robot_length=self.robot_length,
                              robot_width=self.robot_width, seed=self.seed, min_visible=self.min_visible,

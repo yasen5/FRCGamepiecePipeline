@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from math import dist
@@ -12,7 +13,10 @@ from PIL import Image
 
 from simulation_renderer.keypoints import KeypointManifest
 
-from infer_keypoint_detector import Keypoint, load_model, predict
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from validation.infer_keypoint_detector import Keypoint, load_model, predict
 
 Point = tuple[float, float]  # (x, y) in model input pixels
 

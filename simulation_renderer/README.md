@@ -38,7 +38,9 @@ Accepts **one combined JSON**, with acquisition fields ignored:
 
 Mount translation is meters, rotation is degrees. It describes the camera pose **in the robot frame**, not an already inverted world-to-camera matrix. Rotation is `Rz(yaw) @ Ry(pitch) @ Rx(roll)`. Camera/robot axes are X forward, Y left, Z up; negative pitch points upward. OpenCV optical axes are handled through SAPIEN's calibrated projection and the OpenCV distortion map.
 
-World coordinates use WPILib's blue-origin field system: X toward red, Y left when facing red, Z up. The field's configured import rotation, 180-degree centered-field correction, and half-field translation are applied once. Robot Z/roll/pitch remain zero in this version. Intrinsics allow unequal focal lengths and off-center optical centers. Set `"distortion": false` in the scene JSON to render a pinhole image. `k1/k2/k3/p1/p2` default to zero when absent.
+World coordinates use WPILib's blue-origin field system: X toward red, Y left when facing red, Z up. The field's configured import rotation, 180-degree centered-field correction, and half-field translation are applied once. Robot roll and pitch are zero. Intrinsics allow unequal focal lengths and off-center optical centers. Set `"distortion": false` in the scene JSON to render a pinhole image. `k1/k2/k3/p1/p2` default to zero when absent.
+
+Set `robot_z_m` in the camera JSON to the height of the robot origin above the field floor. The camera height is `robot_z_m + extrinsics.translation_z`. The gamepiece camera uses 0.097 m + 0.157 m = 0.254 m. Older calibrations default to a robot origin at floor level. Override the value with `--robot-z-m` in `render`, `generate`, or `validation/visualize_coral_localization.py`. The renderer also accepts `robot_z_m` under the relevant command in its YAML config.
 
 Example calibration source: https://github.com/frc971/cos/blob/main/constants/vision-bot/front.json
 Transform interpretation: https://github.com/frc971/cos/blob/main/src/utils/camera_config.cc
@@ -96,7 +98,7 @@ One step samples the layouts and renders them. `--count` is the number of render
 }
 ```
 
-Positions are in meters in the blue-origin field frame. Gamepiece angles are roll, pitch, and yaw in degrees before applying the asset's import correction. A cone uses the chopped cone with its 180° X import correction. A cube uses `assets/field/model_1.glb` with a 90° X import correction. A coral uses `assets/2025ReefscapeCoral.glb` (the 4.5 in PVC pipe, axis along GLB +X from an end at the origin) with a −90° Y import correction, so the upright stance stands it on its end and the fallen stance lays it on its side. Coral keeps a slightly glossy white PVC material (roughness 0.35, specular 0.5) instead of the matte gamepiece finish. Copy the downloaded GLB into `assets/`; GLBs are gitignored. The robot pose is `[x, y, theta]`, with counterclockwise heading in degrees and implicit zero Z, roll, and pitch. A downstream renderer supplies the assets and calibration.
+Positions are in meters in the blue-origin field frame. Gamepiece angles are roll, pitch, and yaw in degrees before applying the asset's import correction. A cone uses the chopped cone with its 180° X import correction. A cube uses `assets/field/model_1.glb` with a 90° X import correction. A coral uses `assets/2025ReefscapeCoral.glb` (the 4.5 in PVC pipe, axis along GLB +X from an end at the origin) with a −90° Y import correction, so the upright stance stands it on its end and the fallen stance lays it on its side. Coral keeps a slightly glossy white PVC material (roughness 0.35, specular 0.5) instead of the matte gamepiece finish. Copy the downloaded GLB into `assets/`; GLBs are gitignored. The robot pose is `[x, y, theta]`, with counterclockwise heading in degrees. A downstream renderer supplies the assets and calibration, including the robot origin height.
 
 The piece count is a rounded normal draw clamped to zero, controlled by `--piece-count-mean` (8) and `--piece-count-std` (3). Piece types are sampled with equal probability. Each sampled gamepiece has a 90% chance of being fallen and a 10% chance of being upright, regardless of type. Set `--fallen-probability` or the YAML key `generate.fallen_probability` to a value from 0 (all upright) to 1 (all fallen). `--kinds` selects the sampled types as a comma-separated list (default `cone,cube`; for example `--kinds coral` or `--kinds cone,cube,coral`). The robot footprint defaults to 0.8 × 0.8 m including bumpers. Set `--robot-length` and `--robot-width` for a different robot. The pose must clear the gamepieces, field boundary, and conservative static obstacle bounds. The first run caches field bounds and piece contact heights under `../runtime/`. Subsequent runs reuse that cache without loading meshes.
 
@@ -165,12 +167,14 @@ Run these commands from the repository root to train on the renderer's keypoint 
 ./.venv/bin/python training/train_keypoint_detector.py \
   --data runtime/CORAL_DATASET/keypoints.json --output runtime/CORAL_DATASET/coral-unet.pt \
   --epochs 32 --width 384 --height 240 --batch-size 16 --seed 738111 --augment --cosine-lr
-./.venv/bin/python training/evaluate_coral_keypoints.py \
+./.venv/bin/python validation/evaluate_coral_keypoints.py \
   runtime/CORAL_DATASET/keypoints.json runtime/CORAL_DATASET/coral-unet.pt \
   --threshold 0.2 --threshold 0.3 --threshold 0.4 --radius 5
 ```
 
 Two-end recall is the fraction of coral instances with two annotated endpoints for which two distinct predictions match within the requested pixel radius. The radius is measured at the network's input resolution. The evaluator also reports endpoint precision and recall. Use `--split all` with a separately rendered test manifest after picking a confidence threshold on validation.
+
+Pass `--resume` with an existing checkpoint and use a separate `--output` path. The trainer inherits the checkpoint's image size unless you pass `--width` or `--height`. Use `--width 1280 --height 800` to fine-tune on camera-sized inputs. `--epochs` specifies how many epochs to add. New checkpoints also restore AdamW state and the epoch counter. Legacy checkpoints restore the model weights and batch-normalization statistics and start with fresh AdamW state. `--learning-rate` overrides the saved rate, and `--cosine-lr` starts a schedule for the added epochs. Inference uses the image size recorded in the resulting checkpoint.
 
 ## Validation
 

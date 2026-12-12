@@ -62,10 +62,11 @@ def test_gamepiece_calibration_looks_level() -> None:
 
     c = load_calibration(PROJECT_DIR / 'configs' / 'cameras' / 'gamepiece.json')
     assert c.extrinsics.translation_z == pytest.approx(.157)
+    assert c.robot_z_m == pytest.approx(.097)
     pose = robot_camera_pose((1, 2, 0), c)
-    np.testing.assert_allclose(pose[:3, 3], [1, 2, .157])
+    np.testing.assert_allclose(pose[:3, 3], [1, 2, .254])
     # A point straight ahead at camera height lands on the principal point (the horizon).
-    _, pixels = ImageProjector(c, distorted=True).project(np.array([[3., 2., .157]]), pose)
+    _, pixels = ImageProjector(c, distorted=True).project(np.array([[3., 2., .254]]), pose)
     np.testing.assert_allclose(pixels[0], [c.intrinsics.cx, c.intrinsics.cy], atol=1e-6)
 
 

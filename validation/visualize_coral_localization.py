@@ -14,6 +14,7 @@ from io import BytesIO
 import json
 from math import atan2, cos, degrees, exp, isfinite, log, pi, radians, sin
 from pathlib import Path
+import sys
 from tempfile import NamedTemporaryFile
 from typing import TypedDict
 
@@ -26,15 +27,16 @@ import torch
 from simulation_renderer.camera import ImageProjector, Matrix
 from simulation_renderer.model import Calibration, load_calibration
 
-from infer_keypoint_detector import Keypoint, load_model, predict
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from validation.infer_keypoint_detector import Keypoint, load_model, predict
 
 DEFAULT_FRAMES = Path("runtime/log5_color")
 DEFAULT_CALIBRATION = Path("simulation_renderer/configs/cameras/gamepiece.json")
 DEFAULT_INTERVAL = (557.205619, 563.954105)
 CORAL_LENGTH_M = 0.3016
 ENDPOINT_HEIGHT_M = 0.05715
-CAMERA_HEIGHT_M = 0.254
-HEIGHT_DIFFERENCE_M = CAMERA_HEIGHT_M - ENDPOINT_HEIGHT_M
 MIN_DEPTH_M = 0.001
 MAX_PEAKS = 10
 
@@ -74,6 +76,8 @@ class ReportFrame(TypedDict):
 class Report(TypedDict):
     checkpoint: str
     calibration: str
+    robot_z_m: float
+    camera_height_m: float
     threshold: float
     width: int
     height: int
@@ -104,9 +108,10 @@ def select_frames(directory: Path, start_s: float, end_s: float) -> list[SourceF
 
 
 def fit_segment(
-    projector: ImageProjector, pixels: tuple[XY, XY],
+    projector: ImageProjector, pixels: tuple[XY, XY], *, camera_height_m: float,
 ) -> SegmentFit | None:
     """Fit the coral at fixed height in OpenCV right/down/forward coordinates."""
+    height_difference_m = camera_height_m - ENDPOINT_HEIGHT_M
     observed = np.asarray(pixels, dtype=np.float64)
     rays = cv2.undistortPoints(
         observed.reshape(2, 1, 2), projector.intrinsics, projector.distortion,
@@ -122,8 +127,8 @@ def fit_segment(
         half_right, half_forward = half_length * cos(angle), half_length * sin(angle)
         forward = abs(half_forward) + MIN_DEPTH_M + exp(log_clearance)
         return np.array([
-            [right - half_right, HEIGHT_DIFFERENCE_M, forward - half_forward],
-            [right + half_right, HEIGHT_DIFFERENCE_M, forward + half_forward],
+            [right - half_right, height_difference_m, forward - half_forward],
+            [right + half_right, height_difference_m, forward + half_forward],
         ], dtype=np.float64)
 
     def residual(parameters: Matrix) -> Matrix:
@@ -161,6 +166,9 @@ def fit_segment(
 
 class CoralLocalizer:
     def __init__(self, calibration: Calibration) -> None:
+        self.camera_height_m = calibration.camera_height_m
+        if self.camera_height_m <= ENDPOINT_HEIGHT_M:
+            raise ValueError("The level-camera model requires the camera to be above the coral endpoints")
         self.projector = ImageProjector(calibration, distorted=True)
         mount = calibration.extrinsics
         yaw = radians(mount.rotation_z)
@@ -175,7 +183,10 @@ class CoralLocalizer:
         if len(peaks) < 2:
             return None, "Fewer than two endpoint peaks"
         first, second = sorted(peaks[:2], key=lambda peak: (peak["x"], peak["y"]))
-        fit = fit_segment(self.projector, ((first["x"], first["y"]), (second["x"], second["y"])))
+        fit = fit_segment(
+            self.projector, ((first["x"], first["y"]), (second["x"], second["y"])),
+            camera_height_m=self.camera_height_m,
+        )
         if fit is None:
             return None, "Endpoint pair cannot be fitted below the horizon"
 
@@ -250,6 +261,7 @@ class Args(argparse.Namespace):
     start: float | None
     end: float | None
     calibration: Path
+    robot_z_m: float | None
     checkpoint: Path
     threshold: float
     output: Path
@@ -261,6 +273,7 @@ def main() -> None:
     parser.add_argument("--start", type=float, help="First timestamp in seconds, inclusive")
     parser.add_argument("--end", type=float, help="Last timestamp in seconds, inclusive")
     parser.add_argument("--calibration", type=Path, default=DEFAULT_CALIBRATION)
+    parser.add_argument("--robot-z-m", type=float, help="Robot origin height above the field floor in meters")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--threshold", type=float, default=0.25)
     parser.add_argument("--output", type=Path, required=True, help="Destination HTML file")
@@ -279,6 +292,8 @@ def main() -> None:
 
     try:
         calibration = load_calibration(args.calibration)
+        if args.robot_z_m is not None:
+            calibration.robot_z_m = args.robot_z_m
         if calibration.extrinsics.rotation_x != 0:
             raise ValueError("The level-camera model requires zero camera roll")
         frames = select_frames(args.frames, start, end)
@@ -292,6 +307,7 @@ def main() -> None:
         results = evaluate_frames(frames, calibration, detector)
         report: Report = {
             "checkpoint": args.checkpoint.name, "calibration": str(args.calibration),
+            "robot_z_m": calibration.robot_z_m, "camera_height_m": calibration.camera_height_m,
             "threshold": args.threshold, "width": calibration.width, "height": calibration.height,
             "coral_length_m": CORAL_LENGTH_M, "frames": results,
         }

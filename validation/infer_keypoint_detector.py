@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from pickle import UnpicklingError
@@ -11,10 +12,14 @@ import torch
 from PIL import Image, ImageDraw
 from torch import Tensor
 
-from keypoint_dataset import image_to_tensor
-from unet import UNet
+if not __package__:
+    # Put the repository root on the import path for direct script execution.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-RUNS_DIR = Path(__file__).parent / "runs"
+from training.keypoint_dataset import image_to_tensor
+from training.unet import UNet
+
+RUNS_DIR = Path(__file__).resolve().parents[1] / "training" / "runs"
 DEFAULT_CHECKPOINT = RUNS_DIR / "keypoint_detector.pt"
 
 

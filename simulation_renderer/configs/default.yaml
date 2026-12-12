@@ -8,6 +8,7 @@ render:
   scene: null # (path, optional) scene JSON to render; null renders the default scene
   output: null # (path, optional) output PNG; null writes ../runtime/render.png
   no_keypoints: false # (bool) skip keypoints and the keypoint manifest; false requires every scene gamepiece to define landmarks
+  robot_z_m: null # optional override for the robot origin's height above the field floor, in meters
 
 generate:
   count: 1 # (int) number of rendered views; each has its own gamepiece arrangement and one robot pose
@@ -30,6 +31,7 @@ generate:
   keypoints_file: null # (path, optional) YAML/JSON in the assets.yaml layout overriding its keypoints; null uses configs/assets.yaml; forbidden with no_keypoints
   validation: false # (bool) also write images with boxes and keypoints drawn under validation/<split>/
   calibration: null # (path, optional) frc971/cos camera JSON, e.g. configs/cameras/gamepiece.json; null is the left AprilTag camera
+  robot_z_m: null # optional override for the robot origin's height above the field floor, in meters
   field_appearance: stock # stock, varied, or one of plywood, terracotta, teal, olive, blue, plum
   samples_per_pixel: 256 # ray-tracing samples per pixel (64–1024)
   plywood_probability: 1.0 # fraction of views eligible for the selected plywood wall treatment

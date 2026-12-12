@@ -16,9 +16,11 @@ from functools import partial
 from itertools import chain, islice
 from math import isfinite
 from pathlib import Path
+from pickle import UnpicklingError
+from tempfile import NamedTemporaryFile
 from time import monotonic
 from traceback import format_exc
-from typing import TextIO
+from typing import NotRequired, TextIO, TypedDict
 
 import numpy as np
 import plotext
@@ -28,8 +30,11 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from yaml import YAMLError
 
-from keypoint_dataset import KeypointDataset, read_dataset
-from unet import UNet
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from training.keypoint_dataset import KeypointDataset, read_dataset
+from training.unet import UNet
 
 BatchLoss = Callable[[Tensor, Tensor], Tensor]
 FloatArray = NDArray[np.float32]
@@ -37,6 +42,57 @@ CudaEvent = torch.cuda.Event | torch.Event
 PLOT_REFRESH_SECONDS = 5.0
 VALIDATION_EXAMPLE_COUNT = 3
 UNET_PEAK_WINDOW = 3
+DEFAULT_IMAGE_SIZE = (320, 192)
+
+
+class Checkpoint(TypedDict):
+    detector: str
+    image_size: tuple[int, int]
+    peak_window: int
+    model_state_dict: dict[str, Tensor]
+    epoch: NotRequired[int]
+    optimizer_state_dict: NotRequired[dict[str, object]]
+
+
+def read_checkpoint(path: Path, detector: str) -> Checkpoint:
+    payload: object = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict) or payload.get("detector") != detector:
+        raise ValueError(f"Expected a {detector} training checkpoint")
+    size: object = payload.get("image_size")
+    if not isinstance(size, (tuple, list)) or len(size) != 2:
+        raise ValueError("Expected checkpoint image_size to contain width and height")
+    width, height = size
+    if type(width) is not int or type(height) is not int or min(width, height) < 1:
+        raise ValueError("Expected positive integer checkpoint image dimensions")
+    peak_window: object = payload.get("peak_window", 5)
+    if type(peak_window) is not int or peak_window < 1 or peak_window % 2 == 0:
+        raise ValueError("Expected peak_window to be a positive odd integer")
+    state: object = payload.get("model_state_dict")
+    if not isinstance(state, dict) or not all(
+        isinstance(key, str) and isinstance(value, Tensor)
+        for key, value in state.items()
+    ):
+        raise ValueError("Expected a model_state_dict mapping names to tensors")
+    epoch: object = payload.get("epoch", 0)
+    if type(epoch) is not int or epoch < 0:
+        raise ValueError("Expected a nonnegative checkpoint epoch")
+    checkpoint: Checkpoint = {
+        "detector": detector,
+        "image_size": (width, height),
+        "peak_window": peak_window,
+        "model_state_dict": state,
+        "epoch": epoch,
+    }
+    if "optimizer_state_dict" in payload:
+        optimizer: object = payload["optimizer_state_dict"]
+        if (
+            not isinstance(optimizer, dict)
+            or not isinstance(optimizer.get("state"), dict)
+            or not isinstance(optimizer.get("param_groups"), list)
+        ):
+            raise ValueError("Expected an optimizer_state_dict with state and param_groups")
+        checkpoint["optimizer_state_dict"] = optimizer
+    return checkpoint
 
 
 @dataclass(frozen=True)
@@ -83,15 +139,15 @@ def unet_loss(model: UNet, images: Tensor, heatmaps: Tensor) -> Tensor:
     return loss.sum() / positive.sum().clamp_min(1)
 
 
-def build_unet() -> Detector:
-    model = UNet(final_maxpool_resolution=UNET_PEAK_WINDOW)
+def build_unet(peak_window: int = UNET_PEAK_WINDOW) -> Detector:
+    model = UNet(final_maxpool_resolution=peak_window)
     bias = model.conv_head.bias
     if bias is not None:
         nn.init.constant_(bias, -2.19)
     return Detector(model, partial(unet_loss, model))
 
 
-DETECTORS: dict[str, Callable[[], Detector]] = {"unet": build_unet}
+DETECTORS: dict[str, Callable[[int], Detector]] = {"unet": build_unet}
 
 
 def render_heatmap(
@@ -152,16 +208,22 @@ def augment_batch(batch: Batch) -> Batch:
 
 
 def schedule_splits(
-    train: KeypointDataset, val: KeypointDataset, epochs: int, batch_size: int
+    train: KeypointDataset,
+    val: KeypointDataset,
+    epochs: int,
+    batch_size: int,
+    *,
+    completed_epochs: int = 0,
 ) -> Iterator[tuple[Split, KeypointDataset, list[int]]]:
-    for epoch in range(1, epochs + 1):
+    final_epoch = completed_epochs + epochs
+    for epoch in range(completed_epochs + 1, final_epoch + 1):
         for dataset, training in ((train, True), (val, False)):
             sample_count = len(dataset)
             if not sample_count:
                 continue
             name = "train" if training else "val"
             split = Split(
-                f"Epoch {epoch}/{epochs} {name}",
+                f"Epoch {epoch}/{final_epoch} {name}",
                 epoch,
                 training,
                 (sample_count + batch_size - 1) // batch_size,
@@ -204,10 +266,13 @@ def write_log(log: TextIO, message: str, *, display: bool = True) -> None:
 
 
 class LossReporter:
-    def __init__(self, has_validation: bool, log: TextIO) -> None:
+    def __init__(
+        self, has_validation: bool, log: TextIO, *, completed_epochs: int = 0
+    ) -> None:
         self.live = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
         self.has_validation = has_validation
         self.log = log
+        self.completed_epochs = completed_epochs
         self.train_losses: list[float] = []
         self.validation_losses: list[float] = []
         self.messages: list[str] = []
@@ -265,16 +330,16 @@ class LossReporter:
         figure.title(title)
         figure.label("Epoch", "x")
         figure.label("Loss", "y")
-        tick_step = max(1, (split.epoch + 5) // 6)
-        ticks = list(range(0, split.epoch + 1, tick_step))
-        figure.ruler("x").lim(0, split.epoch).ticks(ticks)
+        tick_step = max(1, (split.epoch - self.completed_epochs + 5) // 6)
+        ticks = list(range(self.completed_epochs, split.epoch + 1, tick_step))
+        figure.ruler("x").lim(self.completed_epochs, split.epoch).ticks(ticks)
         for training, label, losses in (
             (True, "Train loss", self.train_losses),
             (False, "Validation loss", self.validation_losses),
         ):
             points = [
                 (float(epoch), value)
-                for epoch, value in enumerate(losses, 1)
+                for epoch, value in enumerate(losses, self.completed_epochs + 1)
                 if isfinite(value)
             ]
             if partial and training == split.training and isfinite(loss):
@@ -381,7 +446,7 @@ def run_batches(
 def save_validation_examples(
     checkpoint: Path, images: Iterable[Path], reporter: LossReporter
 ) -> None:
-    script = Path(__file__).with_name("infer_keypoint_detector.py")
+    script = Path(__file__).resolve().parents[1] / "validation" / "infer_keypoint_detector.py"
     output_dir = checkpoint.with_name(f"{checkpoint.stem}-validation")
     for index, image in enumerate(images, 1):
         try:
@@ -424,12 +489,13 @@ class TrainingArgs(argparse.Namespace):
     detector: str
     data: Path
     output: Path
+    resume: Path | None
     epochs: int
     save_every: int | None
     batch_size: int
-    width: int
-    height: int
-    learning_rate: float
+    width: int | None
+    height: int | None
+    learning_rate: float | None
     workers: int
     seed: int | None
     augment: bool
@@ -458,7 +524,14 @@ def parse_args() -> TrainingArgs:
         default=Path("runs/keypoint_detector.pt"),
         help="Checkpoint path. The training log is appended to <output>.log.",
     )
-    parser.add_argument("--epochs", type=positive_int, default=10)
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        help="Continue from a checkpoint. Legacy checkpoints initialize model weights only.",
+    )
+    parser.add_argument(
+        "--epochs", type=positive_int, default=10, help="Number of epochs to run"
+    )
     parser.add_argument(
         "--save-every",
         type=positive_int,
@@ -470,15 +543,20 @@ def parse_args() -> TrainingArgs:
         "--workers", type=positive_int, default=4, help="Batch preparation threads"
     )
     parser.add_argument(
-        "--width", type=positive_int, default=320, help="Training image width in pixels"
+        "--width",
+        type=positive_int,
+        help="Training width in pixels (checkpoint width or 320 by default)",
     )
     parser.add_argument(
         "--height",
         type=positive_int,
-        default=192,
-        help="Training image height in pixels",
+        help="Training height in pixels (checkpoint height or 192 by default)",
     )
-    parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument(
+        "--learning-rate",
+        type=float,
+        help="Starting learning rate (checkpoint optimizer rate or 1e-3 by default)",
+    )
     parser.add_argument(
         "--seed", type=int, help="Random seed for initialization and training order"
     )
@@ -490,9 +568,16 @@ def parse_args() -> TrainingArgs:
     parser.add_argument(
         "--cosine-lr",
         action="store_true",
-        help="Decay the learning rate to 10%% with a cosine schedule",
+        help="Start a cosine schedule for this run that decays the learning rate to 10%%",
     )
-    return parser.parse_args(namespace=TrainingArgs())
+    args = parser.parse_args(namespace=TrainingArgs())
+    if args.learning_rate is not None and (
+        not isfinite(args.learning_rate) or args.learning_rate < 0
+    ):
+        parser.error("--learning-rate must be finite and nonnegative")
+    if args.resume is not None and args.output.resolve() == args.resume.resolve():
+        parser.error("Choose a different --output path to preserve the resume checkpoint")
+    return args
 
 
 def train_detector(args: TrainingArgs, log: TextIO) -> None:
@@ -509,11 +594,20 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
     if not splits.train:
         raise SystemExit(f"No training images in {args.data}")
 
-    size = (args.width, args.height)
+    checkpoint: Checkpoint | None = None
+    if args.resume is not None:
+        try:
+            checkpoint = read_checkpoint(args.resume, args.detector)
+        except (OSError, EOFError, RuntimeError, UnpicklingError, ValueError) as error:
+            raise SystemExit(f"Could not load {args.resume}: {error}") from error
+    source_size = checkpoint["image_size"] if checkpoint is not None else DEFAULT_IMAGE_SIZE
+    size = (args.width or source_size[0], args.height or source_size[1])
+    completed_epochs = checkpoint.get("epoch", 0) if checkpoint is not None else 0
+    peak_window = checkpoint["peak_window"] if checkpoint is not None else UNET_PEAK_WINDOW
     write_log(
         log,
         f"Found {len(splits.train)} training and {len(splits.val)} validation images. "
-        f"Training size is {args.width}×{args.height}.",
+        f"Training size is {size[0]}×{size[1]}.",
     )
     train = KeypointDataset(splits.train, size)
     val = KeypointDataset(splits.val, size)
@@ -522,30 +616,59 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
         torch.manual_seed(args.seed)
 
     write_log(log, f"Initializing {args.detector} and the AdamW optimizer")
-    detector = DETECTORS[args.detector]()
+    detector = DETECTORS[args.detector](peak_window)
+    if checkpoint is not None:
+        detector.model.load_state_dict(checkpoint["model_state_dict"])
     detector.model.to(device)
     nn.utils.convert_conv2d_weight_memory_format(detector.model, torch.channels_last)
-    optimizer = torch.optim.AdamW(detector.model.parameters(), lr=args.learning_rate)
+    optimizer = torch.optim.AdamW(detector.model.parameters(), lr=1e-3)
+    if checkpoint is not None:
+        if "optimizer_state_dict" in checkpoint:
+            optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            write_log(
+                log, f"Resuming model and AdamW from {args.resume} at epoch {completed_epochs}."
+            )
+        else:
+            write_log(log, f"Resuming model weights from {args.resume} with fresh AdamW state.")
+    for group in optimizer.param_groups:
+        if args.learning_rate is not None:
+            group["lr"] = args.learning_rate
+        if args.cosine_lr:
+            group.pop("initial_lr", None)
+    learning_rate = float(optimizer.param_groups[0]["lr"])
     scheduler = (
         torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, args.epochs, eta_min=0.1 * args.learning_rate
+            optimizer, args.epochs, eta_min=0.1 * learning_rate
         )
         if args.cosine_lr
         else None
     )
-    schedule = schedule_splits(train, val, args.epochs, args.batch_size)
-    reporter = LossReporter(has_validation=bool(splits.val), log=log)
+    schedule = schedule_splits(
+        train, val, args.epochs, args.batch_size, completed_epochs=completed_epochs,
+    )
+    reporter = LossReporter(
+        has_validation=bool(splits.val), log=log, completed_epochs=completed_epochs,
+    )
 
-    def save_checkpoint(path: Path) -> None:
-        torch.save(
-            {
-                "detector": args.detector,
-                "image_size": size,
-                "peak_window": UNET_PEAK_WINDOW,
-                "model_state_dict": detector.model.state_dict(),
-            },
-            path,
-        )
+    def save_checkpoint(path: Path, epoch: int) -> None:
+        if args.resume is not None and path.resolve() == args.resume.resolve():
+            raise SystemExit(f"Checkpoint path {path} would overwrite the resume checkpoint")
+        payload: Checkpoint = {
+            "detector": args.detector,
+            "image_size": size,
+            "peak_window": peak_window,
+            "model_state_dict": detector.model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "epoch": epoch,
+        }
+        with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+            temp_path = Path(temporary.name)
+            try:
+                torch.save(payload, temporary)
+                temporary.close()
+                temp_path.replace(path)
+            finally:
+                temp_path.unlink(missing_ok=True)
 
     def save_periodic_checkpoint(epoch: int) -> None:
         if scheduler is not None:
@@ -554,7 +677,7 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
             path = args.output.with_name(
                 f"{args.output.stem}-epoch-{epoch}{args.output.suffix}"
             )
-            save_checkpoint(path)
+            save_checkpoint(path, epoch)
             write_log(log, f"Saved checkpoint to {path}", display=not reporter.live)
             save_validation_examples(
                 path,
@@ -584,7 +707,7 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
         finally:
             batches.close()
 
-    save_checkpoint(args.output)
+    save_checkpoint(args.output, completed_epochs + args.epochs)
     write_log(log, f"Saved checkpoint to {args.output}")
 
 
