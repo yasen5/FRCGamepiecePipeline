@@ -32,7 +32,7 @@ if not __package__:
 
 from validation.infer_keypoint_detector import Keypoint, load_model, predict
 
-DEFAULT_FRAMES = Path("runtime/log5_color")
+DEFAULT_FRAMES = Path("datasets/log5_color")
 DEFAULT_CALIBRATION = Path("simulation_renderer/configs/cameras/gamepiece.json")
 DEFAULT_INTERVAL = (557.205619, 563.954105)
 CORAL_LENGTH_M = 0.3016

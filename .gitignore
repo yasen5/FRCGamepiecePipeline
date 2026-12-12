@@ -1,6 +1,11 @@
 .venv
 /runtime
+/.cache/
+/datasets/
+/training/models/
+/validation/reports/
 /simulation_renderer/assets/field
+/simulation_renderer/assets/generated
 __pycache__/
 .pytest_cache/
 *.egg-info/

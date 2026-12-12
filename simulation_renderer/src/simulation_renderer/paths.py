@@ -16,6 +16,7 @@ def _project_dir() -> Path:
 
 PROJECT_DIR = _project_dir()
 ASSETS_DIR = PROJECT_DIR / 'assets'
+GENERATED_ASSETS_DIR = ASSETS_DIR / 'generated'
 FIELD_DIR = ASSETS_DIR / 'field'
 ASSETS_CONFIG_PATH = PROJECT_DIR / 'configs' / 'assets.yaml'
 
@@ -35,6 +36,7 @@ CONE_PATH = _asset_model('cone')
 CORAL_PATH = _asset_model('coral')
 CUBE_PATH = _asset_model('cube')  # inside the fetched field; the filename is kept when field_dir is overridden
 RUNTIME_DIR = (PROJECT_DIR.parent if PROJECT_DIR.name == 'simulation_renderer' else PROJECT_DIR) / 'runtime'
+LAYOUT_CACHE_DIR = RUNTIME_DIR.parent / '.cache' / 'simulation_renderer'
 
 
 def output_name(name: str) -> str:

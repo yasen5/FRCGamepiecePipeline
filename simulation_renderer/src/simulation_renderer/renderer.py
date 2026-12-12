@@ -17,7 +17,7 @@ from .camera_effects import apply_camera_effects
 from .field import FieldConfig
 from .field_textures import apply_field_textures
 from .model import GamepiecePlacement, Scene, SurfaceMaterial, Vec3, scene_json, stock_gamepiece_paths
-from .paths import RUNTIME_DIR
+from .paths import GENERATED_ASSETS_DIR
 from .robots import bumper_path, model_path
 
 
@@ -58,7 +58,7 @@ class Renderer:
         field_pose = config.world_transform()
         # Remove staged objects by GLB node name while preserving scene hierarchy/materials.
         import hashlib
-        cache = RUNTIME_DIR / ('field-' + hashlib.sha256(
+        cache = GENERATED_ASSETS_DIR / ('field-' + hashlib.sha256(
             (root / 'model.glb').read_bytes() + (root / 'config.json').read_bytes()
             + f'gray-carpet-v2:{state.field_appearance}'.encode()).hexdigest()[:16] + '.glb')
         if not cache.exists():

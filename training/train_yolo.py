@@ -46,12 +46,18 @@ def main() -> None:
             f"Set 'model' to a model or weights path in {args.config_path}."
         )
 
+    project: object = config.get("project")
+    if isinstance(project, str) and project.startswith("./"):
+        # Ultralytics treats relative project names as subdirectories of its runs directory.
+        project = str(Path(project).absolute())
+
     model = YOLO(model_path)
     model.train(
         cfg=args.config_path,
         data=str(args.data),
         save_period=args.save_period,
         name=args.name,
+        project=project,
     )
 
 

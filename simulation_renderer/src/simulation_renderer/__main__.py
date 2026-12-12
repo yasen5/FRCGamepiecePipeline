@@ -8,7 +8,7 @@ from uuid import uuid4
 from .cli_config import DEFAULT_CONFIG_PATH, GenerateDefaults, load_cli_defaults
 from .field_textures import WALL_COLORS
 from .model import Scene, load_scene
-from .paths import RUNTIME_DIR
+from .paths import LAYOUT_CACHE_DIR, RUNTIME_DIR
 
 
 def _runtime() -> Path:
@@ -104,7 +104,7 @@ def main() -> None:
                 check_robot_assets()
             runtime = _runtime()
             destination = settings.output or runtime / f'dataset-{uuid4().hex}'
-            layouts = iter_layouts(options, load_geometry(runtime), keypoints)
+            layouts = iter_layouts(options, load_geometry(LAYOUT_CACHE_DIR), keypoints)
             print(render_layouts(layouts, options.count, destination, keypoints, options.kinds, name=settings.name,
                                  dataset_name=settings.dataset_name, manifest_name=settings.manifest_name,
                                  calibration=options.calibration, val_fraction=settings.val_fraction,

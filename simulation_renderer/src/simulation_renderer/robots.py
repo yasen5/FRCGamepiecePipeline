@@ -8,7 +8,7 @@ import trimesh
 
 from .bumper import Fit, build, number_mesh
 from .model import OtherRobot, RobotModel
-from .paths import ASSETS_DIR, RUNTIME_DIR
+from .paths import ASSETS_DIR, GENERATED_ASSETS_DIR
 from .visibility import Bounds3D
 
 MODEL_DIR = ASSETS_DIR / 'robots'
@@ -60,7 +60,7 @@ def check_robot_assets() -> None:
 
 def bumper_path(robot: OtherRobot) -> Path:
     """Export a deterministic asset once, safely shared between renderer processes."""
-    path = RUNTIME_DIR / 'numbered-bumpers-v1' / f'{robot.model}-{robot.alliance}-{robot.number}.glb'
+    path = GENERATED_ASSETS_DIR / 'numbered-bumpers-v1' / f'{robot.model}-{robot.alliance}-{robot.number}.glb'
     if not path.is_file():
         path.parent.mkdir(parents=True, exist_ok=True)
         fit = ROBOTS[robot.model].bumper

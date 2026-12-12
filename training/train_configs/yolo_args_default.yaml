@@ -12,7 +12,7 @@ save_period: -1
 cache: false
 device: null
 workers: 8
-project: /mnt/ssd2/tmp_outputs/coral-left-jitter-train-20e
+project: ./runtime/yolo-runs
 name: null
 exist_ok: false
 pretrained: true
