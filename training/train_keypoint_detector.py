@@ -34,7 +34,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from training.keypoint_dataset import KeypointDataset, read_dataset
-from training.unet import UNet
+from training.model.unet import UNet
 
 BatchLoss = Callable[[Tensor, Tensor], Tensor]
 FloatArray = NDArray[np.float32]

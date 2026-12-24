@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+from typing import Optional
 from torch.nn import functional as F
 
 EMA_NEW_WEIGHT = 0.1  # literature weight, maybe do 0.01?
@@ -33,15 +34,26 @@ class BatchNorm(nn.Module):
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         # Keep the original parameter and buffer shapes for saved checkpoints.
         return F.batch_norm(
-            input, self.mu_ema.flatten(), self.var_ema.flatten(),
-            self.gamma.flatten(), self.beta.flatten(), self.training,
-            EMA_NEW_WEIGHT, BATCHNORM_EPSILON,
+            input,
+            self.mu_ema.flatten(),
+            self.var_ema.flatten(),
+            self.gamma.flatten(),
+            self.beta.flatten(),
+            self.training,
+            EMA_NEW_WEIGHT,
+            BATCHNORM_EPSILON,
         )
 
 
 class DoubleConv(nn.Module):
-    def __init__(self, in_channels: int, out_channels: int, kernel_size: int = 3,
-                 padding: int = 1, stride: int = 1) -> None:
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        kernel_size: int = 3,
+        padding: int = 1,
+        stride: int = 1,
+    ) -> None:
         super().__init__()
         self.conv1 = nn.Conv2d(
             in_channels=in_channels,
@@ -90,7 +102,9 @@ class DecoderBlock(nn.Module):
         )
         self.conv = DoubleConv(in_channels, out_channels)
 
-    def forward(self, prev_activation: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, prev_activation: torch.Tensor, skip: torch.Tensor
+    ) -> torch.Tensor:
         x = torch.cat((self.upsample(prev_activation), skip), dim=1)
         x = self.conv(x)
         return x
@@ -102,9 +116,13 @@ class UNet(nn.Module):
         conf_threshold: float = 0.6,
         starting_channels: int = 32,
         encoder_depth: int = 4,
+        decoder_depth: Optional[int] = None,
         final_maxpool_resolution: int = 5,
+        out_channels: int = 1,
     ) -> None:
         super().__init__()
+        if decoder_depth is None:
+            decoder_depth = encoder_depth
         channels = [(starting_channels * (2**i)) for i in range(encoder_depth)]
         encoder_channels = [3] + channels
         self.encoder = nn.ModuleList(
@@ -116,10 +134,10 @@ class UNet(nn.Module):
         )
         self.decoder = nn.ModuleList(
             DecoderBlock(2 * channels[i], channels[i])
-            for i in range(encoder_depth - 1, -1, -1)
+            for i in range(decoder_depth - 1, -1, -1)
         )
         self.conv_head = nn.Conv2d(
-            kernel_size=1, in_channels=starting_channels, out_channels=1
+            kernel_size=1, in_channels=starting_channels, out_channels=out_channels
         )
         self.final_maxpool = nn.MaxPool2d(
             kernel_size=final_maxpool_resolution,
