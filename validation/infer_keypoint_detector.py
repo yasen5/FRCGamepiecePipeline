@@ -17,7 +17,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from training.keypoint_dataset import image_to_tensor
-from training.unet import UNet
+from training.model.unet import UNet
 
 RUNS_DIR = Path(__file__).resolve().parents[1] / "training" / "runs"
 DEFAULT_CHECKPOINT = RUNS_DIR / "keypoint_detector.pt"
