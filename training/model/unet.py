@@ -72,6 +72,7 @@ class DoubleConv(nn.Module):
             stride=stride,
         )
         self.norm2 = BatchNorm(out_channels)
+        self.out_channels = out_channels
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         x = self.conv1(input)
@@ -87,6 +88,7 @@ class EncoderBlock(nn.Module):
         super().__init__()
         self.conv = DoubleConv(in_channels, out_channels)
         self.maxpool = nn.MaxPool2d(kernel_size=2, stride=2, padding=0)
+        self.out_channels = out_channels
 
     def forward(self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         skip = self.conv(input)
@@ -101,6 +103,7 @@ class DecoderBlock(nn.Module):
             in_channels, out_channels, kernel_size=2, stride=2
         )
         self.conv = DoubleConv(in_channels, out_channels)
+        self.out_channels = out_channels
 
     def forward(
         self, prev_activation: torch.Tensor, skip: torch.Tensor
@@ -110,15 +113,12 @@ class DecoderBlock(nn.Module):
         return x
 
 
-class UNet(nn.Module):
+class UNetBackbone(nn.Module):
     def __init__(
         self,
-        conf_threshold: float = 0.6,
         starting_channels: int = 32,
         encoder_depth: int = 4,
         decoder_depth: Optional[int] = None,
-        final_maxpool_resolution: int = 5,
-        out_channels: int = 1,
     ) -> None:
         super().__init__()
         if decoder_depth is None:
@@ -126,18 +126,50 @@ class UNet(nn.Module):
         channels = [(starting_channels * (2**i)) for i in range(encoder_depth)]
         encoder_channels = [3] + channels
         self.encoder = nn.ModuleList(
-            EncoderBlock(encoder_channels[i], encoder_channels[i + 1])
-            for i in range(len(encoder_channels) - 1)
+            EncoderBlock(channels_in, channels_out)
+            for channels_in, channels_out in zip(encoder_channels, encoder_channels[1:])
         )
         self.bottleneck = DoubleConv(
-            in_channels=channels[-1], out_channels=channels[-1] * 2, stride=1, padding=1
+            in_channels=channels[-1],
+            out_channels=channels[-1] * 2,
+            stride=1,
+            padding=1,
         )
         self.decoder = nn.ModuleList(
-            DecoderBlock(2 * channels[i], channels[i])
-            for i in range(decoder_depth - 1, -1, -1)
+            DecoderBlock(2 * channels_out, channels_out)
+            for channels_out in channels[::-1][:decoder_depth]
         )
+        self.out_channels = self.decoder[-1].out_channels
+
+        for module in self.modules():
+            _initialize_he(module)
+
+    def forward(self, images):
+        encoder_skip_outputs: list[torch.Tensor] = []
+        x = images
+        for layer in self.encoder:
+            x, skip = layer(x)
+            encoder_skip_outputs.append(skip)
+        x = self.bottleneck(x)
+        for layer in self.decoder:
+            x = layer(x, encoder_skip_outputs.pop())
+        return x
+
+
+class UNet(nn.Module):
+    def __init__(
+        self,
+        starting_channels: int,
+        num_keypoint_types: int,
+        final_maxpool_resolution: int = 5,
+        conf_threshold: float = 0.6,
+    ):
+        super().__init__()
+        self.backbone = UNetBackbone(starting_channels)
         self.conv_head = nn.Conv2d(
-            kernel_size=1, in_channels=starting_channels, out_channels=out_channels
+            kernel_size=1,
+            in_channels=self.backbone.out_channels,
+            out_channels=num_keypoint_types,
         )
         self.final_maxpool = nn.MaxPool2d(
             kernel_size=final_maxpool_resolution,
@@ -145,26 +177,35 @@ class UNet(nn.Module):
             padding=int((final_maxpool_resolution - 1) // 2),
         )
         self.conf_threshold = conf_threshold
-        for module in self.modules():
-            if module is not self.conv_head:
-                _initialize_he(module)
 
-    def forward_logits(self, image: torch.Tensor) -> torch.Tensor:
-        encoder_skip_outputs: list[torch.Tensor] = []
-        x = image
-        for layer in self.encoder:
-            x, skip = layer(x)
-            encoder_skip_outputs.append(skip)
-        x = self.bottleneck(x)
-        for layer in self.decoder:
-            x = layer(x, encoder_skip_outputs.pop())
-        return self.conv_head(x)
+    def forward(self, images: torch.Tensor):
+        backbone_outputs = self.backbone(images)
+        logits = self.conv_head(backbone_outputs)
+        if self.training:
+            return logits
 
-    def forward_heatmap(self, image: torch.Tensor) -> torch.Tensor:
-        return torch.sigmoid(self.forward_logits(image))
+        heatmap = logits.sigmoid()
+        maxpooled = self.final_maxpool(heatmap)
+        thresholded_maxima_mask = (heatmap >= self.conf_threshold) & (
+            heatmap == maxpooled
+        )
+        thresholded_maxima_coords = thresholded_maxima_mask.nonzero()
+        classes = thresholded_maxima_coords[:, :1]
+        batch_indices = thresholded_maxima_coords[:, :0]
+        confidences = heatmap[thresholded_maxima_mask]
+        coords = thresholded_maxima_coords[:, [3, 2]]
+        return coords, classes, batch_indices, confidences
 
-    def forward(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        logits = self.forward_heatmap(image)
-        maxpooled = self.final_maxpool(logits)
-        x = (logits >= self.conf_threshold) & (logits == maxpooled)
-        return x.nonzero(), logits
+    def compute_loss(self, images: torch.Tensor, heatmaps: torch.Tensor):
+        logits = self(images).float()
+        confidence = logits.sigmoid()
+        positive = heatmaps.eq(1)
+        # Focal loss: weights the loss based on how close it is to a keypoint so the model doesn't predict 100% no confidence
+        loss = torch.where(
+            positive,
+            F.softplus(-logits) * (-logits).sigmoid().square(),
+            F.softplus(logits) * confidence.square() * (1 - heatmaps).pow(4),
+        )
+        num_positive = positive.sum().clamp_min(1)
+        loss = loss.sum() / num_positive  # rescale loss
+        return loss

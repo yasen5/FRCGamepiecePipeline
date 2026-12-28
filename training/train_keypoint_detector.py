@@ -20,7 +20,7 @@ from pickle import UnpicklingError
 from tempfile import NamedTemporaryFile
 from time import monotonic
 from traceback import format_exc
-from typing import NotRequired, TextIO, TypedDict
+from typing import NotRequired, TextIO, TypedDict, Optional
 
 import numpy as np
 import plotext
@@ -90,7 +90,9 @@ def read_checkpoint(path: Path, detector: str) -> Checkpoint:
             or not isinstance(optimizer.get("state"), dict)
             or not isinstance(optimizer.get("param_groups"), list)
         ):
-            raise ValueError("Expected an optimizer_state_dict with state and param_groups")
+            raise ValueError(
+                "Expected an optimizer_state_dict with state and param_groups"
+            )
         checkpoint["optimizer_state_dict"] = optimizer
     return checkpoint
 
@@ -123,20 +125,6 @@ class SplitLoss:
     ready: CudaEvent
     samples_seen: int
     redraw: bool
-
-
-def unet_loss(model: UNet, images: Tensor, heatmaps: Tensor) -> Tensor:
-    logits = model.forward_logits(images).float()
-    scores = logits.sigmoid()
-    positive = heatmaps.eq(1)
-    # A focal heatmap loss keeps the many empty pixels from overwhelming the
-    # endpoint pixels. The Gaussian tapers the penalty for nearby negatives.
-    loss = torch.where(
-        positive,
-        F.softplus(-logits) * (-logits).sigmoid().square(),
-        F.softplus(logits) * scores.square() * (1 - heatmaps).pow(4),
-    )
-    return loss.sum() / positive.sum().clamp_min(1)
 
 
 def build_unet(peak_window: int = UNET_PEAK_WINDOW) -> Detector:
@@ -446,7 +434,11 @@ def run_batches(
 def save_validation_examples(
     checkpoint: Path, images: Iterable[Path], reporter: LossReporter
 ) -> None:
-    script = Path(__file__).resolve().parents[1] / "validation" / "infer_keypoint_detector.py"
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "validation"
+        / "infer_keypoint_detector.py"
+    )
     output_dir = checkpoint.with_name(f"{checkpoint.stem}-validation")
     for index, image in enumerate(images, 1):
         try:
@@ -576,7 +568,9 @@ def parse_args() -> TrainingArgs:
     ):
         parser.error("--learning-rate must be finite and nonnegative")
     if args.resume is not None and args.output.resolve() == args.resume.resolve():
-        parser.error("Choose a different --output path to preserve the resume checkpoint")
+        parser.error(
+            "Choose a different --output path to preserve the resume checkpoint"
+        )
     return args
 
 
@@ -600,10 +594,14 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
             checkpoint = read_checkpoint(args.resume, args.detector)
         except (OSError, EOFError, RuntimeError, UnpicklingError, ValueError) as error:
             raise SystemExit(f"Could not load {args.resume}: {error}") from error
-    source_size = checkpoint["image_size"] if checkpoint is not None else DEFAULT_IMAGE_SIZE
+    source_size = (
+        checkpoint["image_size"] if checkpoint is not None else DEFAULT_IMAGE_SIZE
+    )
     size = (args.width or source_size[0], args.height or source_size[1])
     completed_epochs = checkpoint.get("epoch", 0) if checkpoint is not None else 0
-    peak_window = checkpoint["peak_window"] if checkpoint is not None else UNET_PEAK_WINDOW
+    peak_window = (
+        checkpoint["peak_window"] if checkpoint is not None else UNET_PEAK_WINDOW
+    )
     write_log(
         log,
         f"Found {len(splits.train)} training and {len(splits.val)} validation images. "
@@ -626,10 +624,14 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
         if "optimizer_state_dict" in checkpoint:
             optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
             write_log(
-                log, f"Resuming model and AdamW from {args.resume} at epoch {completed_epochs}."
+                log,
+                f"Resuming model and AdamW from {args.resume} at epoch {completed_epochs}.",
             )
         else:
-            write_log(log, f"Resuming model weights from {args.resume} with fresh AdamW state.")
+            write_log(
+                log,
+                f"Resuming model weights from {args.resume} with fresh AdamW state.",
+            )
     for group in optimizer.param_groups:
         if args.learning_rate is not None:
             group["lr"] = args.learning_rate
@@ -644,15 +646,23 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
         else None
     )
     schedule = schedule_splits(
-        train, val, args.epochs, args.batch_size, completed_epochs=completed_epochs,
+        train,
+        val,
+        args.epochs,
+        args.batch_size,
+        completed_epochs=completed_epochs,
     )
     reporter = LossReporter(
-        has_validation=bool(splits.val), log=log, completed_epochs=completed_epochs,
+        has_validation=bool(splits.val),
+        log=log,
+        completed_epochs=completed_epochs,
     )
 
     def save_checkpoint(path: Path, epoch: int) -> None:
         if args.resume is not None and path.resolve() == args.resume.resolve():
-            raise SystemExit(f"Checkpoint path {path} would overwrite the resume checkpoint")
+            raise SystemExit(
+                f"Checkpoint path {path} would overwrite the resume checkpoint"
+            )
         payload: Checkpoint = {
             "detector": args.detector,
             "image_size": size,
