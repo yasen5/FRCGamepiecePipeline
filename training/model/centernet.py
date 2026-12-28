@@ -28,6 +28,7 @@ class CenterNetHead(nn.Module):
             in_channels=hidden_channels, out_channels=self.out_channels, kernel_size=1
         )
         if self.heatmap:
+            assert self.conv2.bias is not None
             nn.init.constant_(self.conv2.bias, -2.19)
 
     def forward(self, backbone_output):
@@ -64,11 +65,13 @@ class CenterNet(nn.Module):
         )
         self.conf_threshold = conf_threshold
 
-    def forward(self, images):
+    def forward(self, images: torch.Tensor, return_head: bool | None = None):
+        if return_head is None:
+            return_head = self.training
         backbone_output = self.backbone(images)
         heatmap = self.heatmap_head(backbone_output)
         offsets = self.offset_head(backbone_output)
-        if self.training:
+        if return_head:
             return heatmap, offsets
         heatmap = heatmap.sigmoid()
         maxpooled = self.final_maxpool(heatmap)
@@ -90,7 +93,7 @@ class CenterNet(nn.Module):
         true_heatmaps: torch.Tensor,
         true_keypoints: torch.Tensor,
     ):
-        heatmap_logits, offsets = self(images)
+        heatmap_logits, offsets = self(images, return_head=True)
         heatmap_logits = heatmap_logits.float()
         confidence = heatmap_logits.sigmoid()
         true_positive = true_heatmaps.eq(1)

@@ -12,7 +12,6 @@ from collections.abc import Callable, Generator, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
 from itertools import chain, islice
 from math import isfinite
 from pathlib import Path
@@ -20,28 +19,26 @@ from pickle import UnpicklingError
 from tempfile import NamedTemporaryFile
 from time import monotonic
 from traceback import format_exc
-from typing import NotRequired, TextIO, TypedDict, Optional
+from typing import NotRequired, TextIO, TypedDict
 
 import numpy as np
 import plotext
 import torch
 from numpy.typing import NDArray
 from torch import Tensor, nn
-from torch.nn import functional as F
 from yaml import YAMLError
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from training.keypoint_dataset import KeypointDataset, read_dataset
-from training.model.unet import UNet
+from training.model import DETECTORS, CenterNet, UNet, build_detector, load_weights
 
-BatchLoss = Callable[[Tensor, Tensor], Tensor]
 FloatArray = NDArray[np.float32]
 CudaEvent = torch.cuda.Event | torch.Event
 PLOT_REFRESH_SECONDS = 5.0
 VALIDATION_EXAMPLE_COUNT = 3
-UNET_PEAK_WINDOW = 3
+DEFAULT_PEAK_WINDOW = 3
 DEFAULT_IMAGE_SIZE = (320, 192)
 
 
@@ -98,12 +95,6 @@ def read_checkpoint(path: Path, detector: str) -> Checkpoint:
 
 
 @dataclass(frozen=True)
-class Detector:
-    model: nn.Module
-    loss: BatchLoss
-
-
-@dataclass(frozen=True)
 class Split:
     description: str
     epoch: int
@@ -116,6 +107,7 @@ class Split:
 class Batch:
     images: Tensor
     heatmaps: Tensor
+    keypoints: Tensor  # (N, 2) pixel xy in batch, row, column order for CenterNet
 
 
 @dataclass(frozen=True)
@@ -125,17 +117,6 @@ class SplitLoss:
     ready: CudaEvent
     samples_seen: int
     redraw: bool
-
-
-def build_unet(peak_window: int = UNET_PEAK_WINDOW) -> Detector:
-    model = UNet(final_maxpool_resolution=peak_window)
-    bias = model.conv_head.bias
-    if bias is not None:
-        nn.init.constant_(bias, -2.19)
-    return Detector(model, partial(unet_loss, model))
-
-
-DETECTORS: dict[str, Callable[[int], Detector]] = {"unet": build_unet}
 
 
 def render_heatmap(
@@ -157,14 +138,20 @@ def render_heatmap(
         np.minimum(output, scratch, out=output)
     output *= -1.0 / (2 * 2.0**2)
     np.exp(output, out=output)
-    # Because the gaussian heatmap doesn't produce a value of 1 unless the pixel is spot-on, which is unlikely after resizing, we explicitly set the value to 1 at the nearest point
+    # Force an exact positive at each peak even for fractional U-Net targets.
     x_indices, y_indices = np.rint(points).astype(np.intp).T
     output[
         y_indices.clip(0, output.shape[0] - 1), x_indices.clip(0, output.shape[1] - 1)
     ] = 1
 
 
-def prepare_batch(dataset: KeypointDataset, indices: list[int]) -> Batch:
+def prepare_batch(
+    dataset: KeypointDataset,
+    indices: list[int],
+    *,
+    subpixel: bool = False,
+    flips: list[bool] | None = None,
+) -> Batch:
     width, height = dataset.size
     images = torch.empty(
         (len(indices), 3, height, width), dtype=torch.float32, pin_memory=True
@@ -176,23 +163,42 @@ def prepare_batch(dataset: KeypointDataset, indices: list[int]) -> Batch:
     xrange = np.arange(width, dtype=np.float32)
     yrange = np.arange(height, dtype=np.float32)
     scratch = np.empty((height, width), dtype=np.float32)
+    upper = np.nextafter(np.array([width, height], dtype=np.float32), np.float32(0))
+    keypoints: list[FloatArray] = []
     for row, index in enumerate(indices):
         image, points = dataset[index]
+        xy = points.numpy()
+        if flips is not None and flips[row]:
+            image = image.flip(-1)
+            xy[:, 0] = width - 1 - xy[:, 0]
         images[row].copy_(image)
-        render_heatmap(targets[row, 0], points.numpy(), xrange, yrange, scratch)
-    return Batch(images, heatmaps)
+        if subpixel:
+            # One offset per cell. np.unique sorts flattened cells in mask order.
+            np.clip(xy, 0, upper, out=xy)
+            x, y = xy.astype(np.intp).T
+            _, first = np.unique(y * width + x, return_index=True)
+            xy = xy[first]
+            keypoints.append(xy)
+            # CenterNet adds the predicted fractional offset to an integer peak.
+            xy = np.floor(xy)
+        render_heatmap(targets[row, 0], xy, xrange, yrange, scratch)
+    packed = torch.empty(
+        (sum(map(len, keypoints)), 2), dtype=torch.float32, pin_memory=True
+    )
+    if keypoints:
+        np.concatenate(keypoints, out=packed.numpy())
+    return Batch(images, heatmaps, packed)
 
 
 def augment_batch(batch: Batch) -> Batch:
-    """Mirror the scene and vary camera exposure without changing material colors."""
+    """Vary camera exposure after spatial augmentation in the data workers."""
     shape = (len(batch.images), 1, 1, 1)
     device = batch.images.device
-    flip = torch.rand(shape, device=device) < 0.5
-    images = torch.where(flip, batch.images.flip(-1), batch.images)
-    heatmaps = torch.where(flip, batch.heatmaps.flip(-1), batch.heatmaps)
     gain = torch.empty(shape, device=device).uniform_(0.75, 1.25)
     offset = torch.empty(shape, device=device).uniform_(-0.07, 0.07)
-    return Batch((images * gain + offset).clamp_(0, 1), heatmaps)
+    return Batch(
+        (batch.images * gain + offset).clamp_(0, 1), batch.heatmaps, batch.keypoints
+    )
 
 
 def schedule_splits(
@@ -230,9 +236,23 @@ def prefetch_batches(
     executor: ThreadPoolExecutor,
     schedule: Iterable[tuple[Split, KeypointDataset, list[int]]],
     depth: int,
+    *,
+    subpixel: bool = False,
+    augment: bool = False,
 ) -> Generator[tuple[Split, Batch], None, None]:
     jobs = (
-        (split, executor.submit(prepare_batch, dataset, indices))
+        (
+            split,
+            executor.submit(
+                prepare_batch,
+                dataset,
+                indices,
+                subpixel=subpixel,
+                flips=(torch.rand(len(indices)) < 0.5).tolist()
+                if augment and split.training
+                else None,
+            ),
+        )
         for split, dataset, indices in schedule
     )
     pending: deque[tuple[Split, Future[Batch]]] = deque(islice(jobs, depth))
@@ -354,7 +374,7 @@ def report_losses(pending: deque[SplitLoss], reporter: LossReporter) -> None:
 
 
 def run_batches(
-    detector: Detector,
+    model: UNet | CenterNet,
     batches: Iterable[tuple[Split, Batch]],
     device: torch.device,
     optimizer: torch.optim.Optimizer,
@@ -383,13 +403,14 @@ def run_batches(
                         device, non_blocking=True, memory_format=torch.channels_last
                     ),
                     host_batch.heatmaps.to(device, non_blocking=True),
+                    host_batch.keypoints.to(device, non_blocking=True),
                 )
                 copied = transfer.record_event()
             compute.wait_event(copied)
 
             if split is not active_split:
                 active_split = split
-                detector.model.train(split.training)
+                model.train(split.training)
                 loss_sum.zero_()
                 samples_seen = 0
 
@@ -402,7 +423,16 @@ def run_batches(
                     else gpu_batch
                 )
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bfloat16):
-                    loss = detector.loss(compute_batch.images, compute_batch.heatmaps)
+                    if isinstance(model, CenterNet):
+                        loss = model.compute_loss(
+                            compute_batch.images,
+                            compute_batch.heatmaps,
+                            compute_batch.keypoints,
+                        )
+                    else:
+                        loss = model.compute_loss(
+                            compute_batch.images, compute_batch.heatmaps
+                        )
                 if split.training:
                     loss.backward()
                     optimizer.step()
@@ -600,7 +630,7 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
     size = (args.width or source_size[0], args.height or source_size[1])
     completed_epochs = checkpoint.get("epoch", 0) if checkpoint is not None else 0
     peak_window = (
-        checkpoint["peak_window"] if checkpoint is not None else UNET_PEAK_WINDOW
+        checkpoint["peak_window"] if checkpoint is not None else DEFAULT_PEAK_WINDOW
     )
     write_log(
         log,
@@ -614,12 +644,12 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
         torch.manual_seed(args.seed)
 
     write_log(log, f"Initializing {args.detector} and the AdamW optimizer")
-    detector = DETECTORS[args.detector](peak_window)
+    model = build_detector(args.detector, peak_window)
     if checkpoint is not None:
-        detector.model.load_state_dict(checkpoint["model_state_dict"])
-    detector.model.to(device)
-    nn.utils.convert_conv2d_weight_memory_format(detector.model, torch.channels_last)
-    optimizer = torch.optim.AdamW(detector.model.parameters(), lr=1e-3)
+        load_weights(model, checkpoint["model_state_dict"])
+    model.to(device)
+    nn.utils.convert_conv2d_weight_memory_format(model, torch.channels_last)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     if checkpoint is not None:
         if "optimizer_state_dict" in checkpoint:
             optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
@@ -667,7 +697,7 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
             "detector": args.detector,
             "image_size": size,
             "peak_window": peak_window,
-            "model_state_dict": detector.model.state_dict(),
+            "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "epoch": epoch,
         }
@@ -699,14 +729,20 @@ def train_detector(args: TrainingArgs, log: TextIO) -> None:
     with ThreadPoolExecutor(
         max_workers=args.workers, thread_name_prefix="keypoint-batch"
     ) as executor:
-        batches = prefetch_batches(executor, schedule, args.workers + 2)
+        batches = prefetch_batches(
+            executor,
+            schedule,
+            args.workers + 2,
+            subpixel=isinstance(model, CenterNet),
+            augment=args.augment,
+        )
         try:
             first = next(batches)
             write_log(
                 log, f"Starting {args.epochs} epochs with batch size {args.batch_size}"
             )
             run_batches(
-                detector,
+                model,
                 chain((first,), batches),
                 device,
                 optimizer,

@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from typing import Optional
+from typing import Optional, cast
 from torch.nn import functional as F
 
 EMA_NEW_WEIGHT = 0.1  # literature weight, maybe do 0.01?
@@ -139,7 +139,7 @@ class UNetBackbone(nn.Module):
             DecoderBlock(2 * channels_out, channels_out)
             for channels_out in channels[::-1][:decoder_depth]
         )
-        self.out_channels = self.decoder[-1].out_channels
+        self.out_channels = cast(int, self.decoder[-1].out_channels)
 
         for module in self.modules():
             _initialize_he(module)
@@ -171,6 +171,8 @@ class UNet(nn.Module):
             in_channels=self.backbone.out_channels,
             out_channels=num_keypoint_types,
         )
+        assert self.conv_head.bias is not None
+        nn.init.constant_(self.conv_head.bias, -2.19)
         self.final_maxpool = nn.MaxPool2d(
             kernel_size=final_maxpool_resolution,
             stride=1,
@@ -178,10 +180,12 @@ class UNet(nn.Module):
         )
         self.conf_threshold = conf_threshold
 
-    def forward(self, images: torch.Tensor):
+    def forward(self, images: torch.Tensor, return_head: bool | None = None):
+        if return_head is None:
+            return_head = self.training
         backbone_outputs = self.backbone(images)
         logits = self.conv_head(backbone_outputs)
-        if self.training:
+        if return_head:
             return logits
 
         heatmap = logits.sigmoid()
@@ -197,7 +201,7 @@ class UNet(nn.Module):
         return coords, classes, batch_indices, confidences
 
     def compute_loss(self, images: torch.Tensor, heatmaps: torch.Tensor):
-        logits = self(images).float()
+        logits = self(images, return_head=True).float()
         confidence = logits.sigmoid()
         positive = heatmaps.eq(1)
         # Focal loss: weights the loss based on how close it is to a keypoint so the model doesn't predict 100% no confidence

@@ -17,7 +17,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from training.keypoint_dataset import image_to_tensor
-from training.model.unet import UNet
+from training.model import DETECTORS, CenterNet, UNet, build_detector, load_weights
 
 RUNS_DIR = Path(__file__).resolve().parents[1] / "training" / "runs"
 DEFAULT_CHECKPOINT = RUNS_DIR / "keypoint_detector.pt"
@@ -46,10 +46,11 @@ class InferenceArgs(argparse.Namespace):
 
 def load_model(
     path: Path, device: torch.device, threshold: float
-) -> tuple[UNet, tuple[int, int]]:
+) -> tuple[UNet | CenterNet, tuple[int, int]]:
     checkpoint: object = torch.load(path, map_location=device, weights_only=True)
-    if not isinstance(checkpoint, dict) or checkpoint.get("detector") != "unet":
-        raise ValueError("Expected a U-Net checkpoint from train_keypoint_detector.py")
+    name: object = checkpoint.get("detector") if isinstance(checkpoint, dict) else None
+    if not isinstance(checkpoint, dict) or not isinstance(name, str) or name not in DETECTORS:
+        raise ValueError("Expected a U-Net or CenterNet training checkpoint")
     size: object = checkpoint.get("image_size")
     if not isinstance(size, (tuple, list)) or len(size) != 2:
         raise ValueError("Expected checkpoint image_size to contain width and height")
@@ -65,32 +66,35 @@ def load_model(
     peak_window: object = checkpoint.get("peak_window", 5)
     if type(peak_window) is not int or peak_window < 1 or peak_window % 2 == 0:
         raise ValueError("Expected peak_window to be a positive odd integer")
-    model = UNet(conf_threshold=threshold, final_maxpool_resolution=peak_window).to(device)
-    model.load_state_dict(state)
+    model = build_detector(name, peak_window, threshold).to(device)
+    load_weights(model, state)
     model.eval()
     return model, (width, height)
 
 
 @torch.inference_mode()
 def predict(
-    model: UNet,
+    model: UNet | CenterNet,
     image: Image.Image,
     size: tuple[int, int],
     device: torch.device,
     limit: int,
 ) -> Prediction:
     pixels = image_to_tensor(image, size).unsqueeze(0).to(device)
-    peaks, heatmaps = model.forward(pixels)
-    heatmap = heatmaps[0, 0]
-    if not peaks.numel():
-        return Prediction([], heatmap)
-
-    # U-Net returns peak indices in (batch, channel, y, x) order.
-    y, x = peaks[:, 2], peaks[:, 3]
-    scores = heatmap[y, x]
+    if isinstance(model, CenterNet):
+        logits, offsets = model(pixels, return_head=True)
+    else:
+        logits = model(pixels, return_head=True)
+        offsets = None
+    heatmap = logits.sigmoid()
+    mask = (heatmap >= model.conf_threshold) & (heatmap == model.final_maxpool(heatmap))
+    scores = heatmap[mask]
     ranked_scores, order = scores.topk(min(limit, len(scores)))
-    xs: list[int] = x[order].tolist()
-    ys: list[int] = y[order].tolist()
+    coords = mask.nonzero()[:, [3, 2]]
+    if offsets is not None:
+        coords = coords + offsets[mask]
+    xs: list[float] = coords[order, 0].tolist()
+    ys: list[float] = coords[order, 1].tolist()
     values: list[float] = ranked_scores.tolist()
     scale_x = image.width / size[0]
     scale_y = image.height / size[1]
@@ -98,7 +102,7 @@ def predict(
         {"x": col * scale_x, "y": row * scale_y, "score": score}
         for col, row, score in zip(xs, ys, values, strict=True)
     ]
-    return Prediction(keypoints, heatmap)
+    return Prediction(keypoints, heatmap[0, 0])
 
 
 def save_overlay(image: Image.Image, keypoints: list[Keypoint], path: Path) -> None:
