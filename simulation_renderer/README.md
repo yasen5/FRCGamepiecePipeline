@@ -61,7 +61,7 @@ The pinned [AdvantageScope field archive](https://github.com/Mechanical-Advantag
 
 ## CLI defaults
 
-Every subcommand option's default lives in `configs/default.yaml`, one section per subcommand. Flags on the command line override it. `--config PATH` layers a YAML with the same layout on top; it only needs the keys you change:
+The CLI reads `configs/default.yaml` and then `configs/camera-tuning.yaml`. Dataset generation uses the tuned camera effects by default. Pass `--no-camera-effects` to disable them. A custom `--config PATH` overrides only the keys you supply, including nested lamp settings. Command-line flags take priority over both files. For example, this override changes the layout settings while keeping the camera tuning:
 
 ```yaml
 # ../runtime/my-defaults.yaml
@@ -119,15 +119,15 @@ To require at least two pieces in the robot camera view, set `min_visible: 2` in
 
 The carpet uses the same gray material in every view. For coral training, `--field-appearance plywood --plywood-probability 0.65` gives each view a 65% chance of using plywood panels and practice walls. Other views use the stock walls. `--field-appearance varied` cycles through six wood tones in eligible views.
 
-`--camera-effects` varies exposure, focus and motion blur, sensor noise, and diagonal glare from apparent overhead lights. The effects run after lens distortion and preserve the image geometry and keypoint coordinates. Pass `--seed` to reproduce layout sampling, wall selection, and camera effect sampling. Each scene JSON records the actual wall appearance and camera effect values for replay. Use `--calibration configs/cameras/gamepiece.json` for the gamepiece camera and `--samples-per-pixel 64` for faster dataset rendering.
+By default, `generate` varies exposure, focus and motion blur, sensor noise, and diagonal glare from apparent overhead lights. The effects run after lens distortion and preserve the image geometry and keypoint coordinates. Pass `--seed` to reproduce layout sampling, wall selection, and camera effect sampling. Each scene JSON records the actual wall appearance and camera effect values for replay. Use `--calibration configs/cameras/gamepiece.json` for the gamepiece camera and `--samples-per-pixel 64` for faster dataset rendering.
 
-Override the sampling bounds in `generate.camera_effect_ranges`. For example, run a single view with the bounds in `configs/camera-tuning.yaml`:
+Edit `generate.camera_effect_ranges` in `configs/camera-tuning.yaml` to tune future datasets. To sample a single view with the current settings:
 
 ```sh
-./.venv/bin/python -m simulation_renderer --config configs/camera-tuning.yaml generate --count 1 --seed 42 --min-visible 0
+./.venv/bin/python -m simulation_renderer generate --count 1 --seed 42 --min-visible 0
 ```
 
-Each numeric interval uses `[min, max]`. Equal endpoints fix a value, and omitted settings use the built-in ranges. Blur lengths and glare widths are measured in pixels at 384 px image width and scale with resolution. Glare positions are fractions of the frame dimensions, and streak decay length is a fraction of frame height. Noise and glare strengths are relative to the unit image signal. Set `motion_probability` or `glare_probability` to zero to disable sampling that effect.
+Each numeric interval uses `[min, max]`. Equal endpoints fix a value. A partial `--config` inherits the remaining ranges from `configs/camera-tuning.yaml`. Blur lengths and glare widths are measured in pixels at 384 px image width and scale with resolution. Glare positions are fractions of the frame dimensions, and streak decay length is a fraction of frame height. Noise and glare strengths are relative to the unit image signal. Set `motion_probability` or `glare_probability` to zero to disable sampling that effect.
 
 ## Dataset output
 

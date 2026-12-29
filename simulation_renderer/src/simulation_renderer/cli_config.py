@@ -1,8 +1,8 @@
-"""Typed CLI defaults loaded from YAML (configs/default.yaml plus an optional override file)."""
+"""Typed renderer defaults with camera tuning and optional CLI overrides."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 import yaml
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .layouts import LayoutOptions
 
 DEFAULT_CONFIG_PATH = PROJECT_DIR / 'configs' / 'default.yaml'
+CAMERA_TUNING_PATH = DEFAULT_CONFIG_PATH.with_name('camera-tuning.yaml')
 
 
 class _Section(BaseModel):
@@ -56,7 +57,7 @@ class GenerateDefaults(_Section):
     samples_per_pixel: int
     plywood_probability: UnitFloat
     camera_effects: bool
-    camera_effect_ranges: CameraEffectRanges = Field(default_factory=CameraEffectRanges)
+    camera_effect_ranges: CameraEffectRanges
 
     def layout_inputs(self) -> tuple[LayoutOptions, LayoutKeypoints | None]:
         from .keypoints import LayoutKeypoints
@@ -92,7 +93,7 @@ class CliDefaults(_Section):
 
 def _read_yaml(path: Path) -> dict[str, dict[str, object]]:
     # yaml.safe_load returns untyped data; check the two-level mapping shape before merging.
-    loaded: Any = yaml.safe_load(path.read_text(encoding='utf-8'))
+    loaded: object = yaml.safe_load(path.read_text(encoding='utf-8'))
     if loaded is None:
         return {}
     if not isinstance(loaded, dict):
@@ -107,14 +108,29 @@ def _read_yaml(path: Path) -> dict[str, dict[str, object]]:
     return sections
 
 
+def _merge_settings(base: dict[str, object], changes: dict[str, object]) -> dict[str, object]:
+    """Keep unspecified camera ranges, including individual glare lamp settings."""
+    merged = base.copy()
+    for key, value in changes.items():
+        previous = base.get(key)
+        if isinstance(previous, dict) and isinstance(value, dict):
+            merged[key] = _merge_settings(previous, value)
+        else:
+            merged[key] = value
+    return merged
+
+
 def load_cli_defaults(override: Path | None = None) -> CliDefaults:
-    """Load the default YAML and layer an optional override file's keys on top."""
-    merged = _read_yaml(DEFAULT_CONFIG_PATH)
+    """Apply camera tuning before any user-supplied overrides."""
+    paths = [DEFAULT_CONFIG_PATH, CAMERA_TUNING_PATH]
     if override is not None:
-        for command, section in _read_yaml(override).items():
-            merged[command] = {**merged.get(command, {}), **section}
+        paths.append(override)
+    merged: dict[str, dict[str, object]] = {}
+    for path in paths:
+        for command, section in _read_yaml(path).items():
+            merged[command] = _merge_settings(merged.get(command, {}), section)
     try:
         return CliDefaults.model_validate(merged)
     except ValidationError as error:
-        source = f'{DEFAULT_CONFIG_PATH} + {override}' if override else str(DEFAULT_CONFIG_PATH)
+        source = ' + '.join(map(str, paths))
         raise ValueError(f'Invalid CLI config ({source}): {error}') from error

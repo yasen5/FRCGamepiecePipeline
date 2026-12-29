@@ -6,6 +6,7 @@ from random import Random
 from .camera import ImageProjector, camera_pose
 from .camera_effect_parameters import CameraEffectRanges
 from .camera_effects import sample_camera_effects
+from .cli_config import load_cli_defaults
 from .field_textures import WALL_COLORS
 from .keypoints import KeypointManifest, LayoutKeypoints, PieceKind, SceneLandmarks
 from .layouts import Layout
@@ -26,7 +27,7 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
                    manifest_name: str = 'keypoints', calibration: Calibration | None = None,
                    val_fraction: float = .05, validation: bool = False,
                    field_appearance: DatasetAppearance = 'stock', samples_per_pixel: int = 256,
-                   plywood_probability: float = 1.0, camera_effects: bool = False, seed: int | None = None,
+                   plywood_probability: float = 1.0, camera_effects: bool | None = None, seed: int | None = None,
                    camera_effect_ranges: CameraEffectRanges | None = None) -> Path:
     """Render ``total`` layouts as they are produced. The last ``val_fraction`` of them form the val split.
 
@@ -42,7 +43,12 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
     palettes = tuple(WALL_COLORS)
     wall_rng = Random(seed)
     camera_rng = Random(None if seed is None else seed + 1)
-    ranges = camera_effect_ranges if camera_effect_ranges is not None else CameraEffectRanges()
+    if camera_effects is None or camera_effect_ranges is None:
+        defaults = load_cli_defaults().generate
+        if camera_effects is None:
+            camera_effects = defaults.camera_effects
+        if camera_effect_ranges is None:
+            camera_effect_ranges = defaults.camera_effect_ranges
     name, dataset_name, manifest_name = map(output_name, (name, dataset_name, manifest_name))
     if output.exists() or output.is_symlink():
         raise FileExistsError(f'Output directory already exists: {output}')
@@ -93,7 +99,7 @@ def render_layouts(layouts: Iterable[Layout], total: int, output: Path, keypoint
             if wall_rng.random() >= plywood_probability:
                 appearance = 'stock'
             effects_seed = camera_rng.getrandbits(32) if camera_effects else None
-            effects = None if effects_seed is None else sample_camera_effects(effects_seed, ranges)
+            effects = None if effects_seed is None else sample_camera_effects(effects_seed, camera_effect_ranges)
             scene = Scene(calibration=calibration, pieces=pieces, robot_xy_heading=layout.robot_pose,
                           other_robots=layout.other_robots, field_appearance=appearance, render_settings=render_settings,
                           camera_effects_seed=effects_seed, camera_effects=effects)

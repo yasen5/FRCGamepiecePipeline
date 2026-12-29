@@ -5,7 +5,7 @@ from os.path import relpath
 from pathlib import Path
 from uuid import uuid4
 
-from .cli_config import DEFAULT_CONFIG_PATH, GenerateDefaults, load_cli_defaults
+from .cli_config import GenerateDefaults, load_cli_defaults
 from .field_textures import WALL_COLORS
 from .model import Scene, load_scene
 from .paths import LAYOUT_CACHE_DIR, RUNTIME_DIR
@@ -28,7 +28,7 @@ def _runtime() -> Path:
 def main() -> None:
     config_parser = argparse.ArgumentParser(add_help=False)
     config_parser.add_argument('--config', type=Path,
-                               help=f'YAML whose keys override {relpath(DEFAULT_CONFIG_PATH)} (place before the subcommand)')
+                               help='Override renderer defaults and camera tuning with a YAML file')
     config_args, _ = config_parser.parse_known_args()
     parser = argparse.ArgumentParser(description='Offline FRC scene renderer and dataset generator',
                                      parents=[config_parser])
@@ -82,7 +82,7 @@ def main() -> None:
     generate.add_argument('--plywood-probability', type=float,
                           help='Probability of applying the selected plywood wall treatment (0–1)')
     generate.add_argument('--camera-effects', action=argparse.BooleanOptionalAction,
-                          help='Simulate optical blur, sensor noise, and streak glare')
+                          help='Apply configs/camera-tuning.yaml by default. Use --no-camera-effects to disable camera effects.')
     generate.add_argument('--samples-per-pixel', type=int, help='Ray-tracing samples per pixel (64–1024)')
     for name, command in commands.choices.items():
         if (section := defaults.for_command(name)) is not None:

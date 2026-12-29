@@ -35,5 +35,4 @@ generate:
   field_appearance: stock # stock, varied, or one of plywood, terracotta, teal, olive, blue, plum
   samples_per_pixel: 256 # ray-tracing samples per pixel (64–1024)
   plywood_probability: 1.0 # fraction of views eligible for the selected plywood wall treatment
-  camera_effects: false # seeded blur, sensor noise and lamp streaks in camera images
-  camera_effect_ranges: {} # optional per-effect [min, max] overrides for dataset sampling
+  # Camera effects and their ranges come from camera-tuning.yaml.
