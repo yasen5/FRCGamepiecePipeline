@@ -4,13 +4,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, PositiveFloat, StringConstraints, model_validator
 
-from .paths import CONE_PATH, CORAL_PATH, FIELD_DIR, resolve_scene_asset
+from .camera_effect_parameters import CameraEffects
+from .paths import CONE_PATH, CORAL_PATH, CUBE_PATH, FIELD_DIR, resolve_scene_asset
 
 Vec3 = tuple[float, float, float]
 PieceKind = Literal['cone', 'cube', 'coral']
+Alliance = Literal['red', 'blue']
+RobotModel = Literal['redundancy-190', 'relay-3005', 'spectre-2910', 'subzero-1778', 'taiyaki-5940', 'wisp-422']
 PIECE_KINDS: tuple[PieceKind, ...] = ('cone', 'cube', 'coral')
+TexturedAppearance = Literal['plywood', 'terracotta', 'teal', 'olive', 'blue', 'plum']
+FieldAppearance = Literal['stock'] | TexturedAppearance
+DatasetAppearance = FieldAppearance | Literal['varied']
 CUBE_IMPORT_ROTATION: Vec3 = (90, 0, 0)
 # Stands the pipe on its end: GLB +X (the pipe axis) maps to field +Z.
 CORAL_IMPORT_ROTATION: Vec3 = (0, -90, 0)
@@ -21,7 +27,16 @@ class Record(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid", validate_assignment=True)
 
 
+class OtherRobot(Record):
+    model: RobotModel
+    pose: Vec3  # field X and Y in meters, counterclockwise yaw in degrees
+    alliance: Alliance
+    number: Annotated[int, Field(strict=True, ge=0, le=999)]
+
+
 class Extrinsics(Record):
+    """Camera pose relative to the robot origin."""
+
     translation_x: float
     translation_y: float
     translation_z: float
@@ -49,6 +64,11 @@ class Calibration(Record):
     height: Annotated[int, Field(gt=0, le=8192)]
     extrinsics: Extrinsics
     intrinsics: Intrinsics
+    robot_z_m: FiniteFloat = 0.0  # Robot origin above the field floor.
+
+    @property
+    def camera_height_m(self) -> float:
+        return self.robot_z_m + self.extrinsics.translation_z
 
 
 class GamepiecePlacement(Record):
@@ -95,7 +115,7 @@ class Piece(Record):
 def stock_gamepiece_paths(field_dir: str) -> set[Path]:
     root = Path(field_dir)
     return {CONE_PATH.resolve(), CORAL_PATH.resolve(), (root / 'model_0.glb').resolve(),
-            (root / 'model_1.glb').resolve()}
+            (root / CUBE_PATH.name).resolve()}
 
 
 def default_cone() -> Piece:
@@ -105,7 +125,7 @@ def default_cone() -> Piece:
 
 
 def default_cube(field_dir: str = str(FIELD_DIR)) -> Piece:
-    return Piece(name='Cube', path=str(Path(field_dir) / 'model_1.glb'),
+    return Piece(name='Cube', path=str(Path(field_dir) / CUBE_PATH.name),
                  import_rotation=CUBE_IMPORT_ROTATION, gamepiece=GamepiecePlacement())
 
 
@@ -147,6 +167,14 @@ def default_calibration() -> Calibration:
             p1=.0033423455589040776, p2=.00036377102345917046))
 
 
+def load_calibration(path: Path) -> Calibration:
+    """Read a frc971/cos camera JSON; acquisition metadata such as fps or serial_id is ignored."""
+    try:
+        return Calibration.model_validate_json(path.read_bytes())
+    except ValueError as error:
+        raise ValueError(f'Invalid camera calibration {path}: {error}') from error
+
+
 class RenderSettings(Record):
     samples_per_pixel: Annotated[int, Field(ge=64, le=1024)] = 256
     path_depth: Annotated[int, Field(ge=1, le=32)] = 8
@@ -160,17 +188,26 @@ def indoor_lights() -> list[Light]:
 class Scene(Record):
     version: Literal[1] = 1
     field_dir: str = str(FIELD_DIR)
+    field_appearance: FieldAppearance = 'stock'
+    camera_effects_seed: Annotated[int, Field(ge=0)] | None = None
+    camera_effects: CameraEffects | None = None
     calibration: Calibration | None = Field(default_factory=default_calibration)
     robot_xy_heading: Vec3 = (2, 4, 0)
+    other_robots: list[OtherRobot] = Field(default_factory=list, max_length=2)
     pieces: list[Piece] = Field(default_factory=lambda: [default_cone()])
     lights: list[Light] = Field(default_factory=indoor_lights)
     ambient: Vec3 = (0.03, 0.03, 0.03)
     render_settings: RenderSettings = Field(default_factory=RenderSettings)
     distortion: bool = True
-    inspect_target: Vec3 = (8.27, 4, 0)
-    inspect_yaw: float = 225
-    inspect_pitch: Annotated[float, Field(ge=-89, le=89)] = 35
-    inspect_distance: PositiveFloat = 15
+
+    @model_validator(mode='before')
+    @classmethod
+    def discard_legacy_inspection_settings(cls, value: object) -> object:
+        # Version 1 scene exports originally included editor camera settings.
+        if isinstance(value, dict):
+            legacy = {'inspect_target', 'inspect_yaw', 'inspect_pitch', 'inspect_distance'}
+            return {key: item for key, item in value.items() if key not in legacy}
+        return value
 
 
 def load_scene(path: Path) -> Scene:

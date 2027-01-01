@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keypoint editor</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #171a20; color: #edf0f6; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 90rem; padding: 1.25rem; }
+  h1 { font-size: 1.5rem; margin: 0; }
+  p { margin: .4rem 0; color: #bdc5d4; }
+  form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 1rem 0 .5rem; }
+  input, button { border: 1px solid #566073; border-radius: .4rem; font: inherit; padding: .35rem .65rem; }
+  input { background: #222730; color: inherit; width: min(15rem, 100%); }
+  button { background: #303849; color: inherit; cursor: pointer; }
+  button[type="submit"]:enabled { background: #9cddff; color: #102431; border-color: #9cddff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .85rem; }
+  #viewport { overflow: auto; }
+  #stage {
+    --marker-size: 16px;
+    position: relative; display: inline-block; max-width: 100%; overflow: hidden; user-select: none;
+  }
+  #stage[hidden] { display: none; }
+  #image { display: block; max-width: 100%; height: auto; cursor: crosshair; }
+  #stage.actual-size, #stage.actual-size #image { max-width: none; }
+  .marker {
+    position: absolute; z-index: 1; width: var(--marker-size); height: var(--marker-size);
+    transform: translate(-50%, -50%); border: calc(var(--marker-size) / 8) solid #102431;
+    border-radius: 50%; background: #7fddff;
+    box-shadow: 0 0 0 calc(var(--marker-size) / 16) white; cursor: grab; touch-action: none;
+  }
+  .marker:hover, .marker:active { z-index: 2; }
+  .marker:active { cursor: grabbing; }
+  .marker.pending, .marker.selected { background: #ffd172; }
+  .marker.pending { pointer-events: none; }
+  .marker span {
+    display: none; position: absolute; top: -4px; left: calc(100% + 4px); color: white; background: #18212ee8;
+    padding: 1px 4px; border-radius: 3px; white-space: nowrap; font-size: .75rem; pointer-events: none;
+  }
+  .marker:hover span { display: block; }
+  .marker.near-right span { left: auto; right: calc(100% + 4px); }
+  .marker.near-top span { top: calc(100% + 2px); }
+</style>
+<h1 id="title">Keypoint editor</h1>
+<p>Click the image to add a keypoint. Click a marker to rename it, drag to move it, or Shift-click to add a point over it.</p>
+<form id="label-form">
+  <label for="label">Label</label>
+  <input id="label" type="text" autocomplete="off" required disabled>
+  <button type="submit" id="save-label" disabled>Add keypoint</button>
+  <button type="button" id="cancel" disabled>Cancel</button>
+</form>
+<div class="toolbar">
+  <p id="status" role="status">Loading image…</p>
+  <button type="button" id="retry" hidden>Retry save</button>
+  <button type="button" id="size" disabled>Actual size</button>
+</div>
+<div id="viewport">
+  <div id="stage" hidden>
+    <img id="image" src="/image" alt="Image to annotate" draggable="false">
+  </div>
+</div>
+<script>
+  "use strict";
+  /** @typedef {{x: number, y: number}} Pixel */
+  /** @typedef {Pixel & {label: string}} Keypoint */
+  /** @typedef {{image: string, output: string, keypoints: Keypoint[]}} AnnotationState */
+  /** @typedef {{point: Keypoint, element: HTMLSpanElement, caption: HTMLSpanElement}} Marker */
+  /** @typedef {{kind: "add", pixel: Pixel} | {kind: "rename", marker: Marker}} LabelDraft */
+  /** @typedef {{marker: Marker, start: Pixel, clientX: number, clientY: number, pointerId: number, moved: boolean}} Drag */
+
+  const viewport = document.querySelector("#viewport");
+  const stage = document.querySelector("#stage");
+  const image = document.querySelector("#image");
+  const form = document.querySelector("#label-form");
+  const label = document.querySelector("#label");
+  const saveLabel = document.querySelector("#save-label");
+  const cancel = document.querySelector("#cancel");
+  const status = document.querySelector("#status");
+  const retry = document.querySelector("#retry");
+  const size = document.querySelector("#size");
+  const initialPixelRatio = window.devicePixelRatio;
+  /** @type {Keypoint[]} */
+  const keypoints = [];
+  const preview = document.createElement("span");
+  preview.className = "marker pending";
+  /** @type {LabelDraft | null} */
+  let draft = null;
+  /** @type {Drag | null} */
+  let drag = null;
+  let lastLabel = "";
+  let outputName = "";
+  let saveNeeded = false;
+  let saving = false;
+
+  /** @param {number} x @param {number} y @returns {Pixel} */
+  function clampPixel(x, y) {
+    return {
+      x: Math.max(0, Math.min(image.naturalWidth - 1, x)),
+      y: Math.max(0, Math.min(image.naturalHeight - 1, y)),
+    };
+  }
+
+  /** @param {HTMLSpanElement} marker @param {Pixel} point */
+  function positionMarker(marker, point) {
+    const left = 100 * (point.x + .5) / image.naturalWidth;
+    const top = 100 * (point.y + .5) / image.naturalHeight;
+    marker.style.left = `${left}%`;
+    marker.style.top = `${top}%`;
+    marker.classList.toggle("near-right", left > 70);
+    marker.classList.toggle("near-top", top < 5);
+  }
+
+  /** @param {Keypoint} point */
+  function addMarker(point) {
+    const element = document.createElement("span");
+    element.className = "marker";
+    const caption = document.createElement("span");
+    caption.textContent = point.label;
+    element.append(caption);
+    positionMarker(element, point);
+    stage.append(element);
+    const marker = {point, element, caption};
+    element.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.shiftKey || drag) return;
+      event.preventDefault();
+      element.setPointerCapture(event.pointerId);
+      drag = {
+        marker, start: {x: point.x, y: point.y}, clientX: event.clientX, clientY: event.clientY,
+        pointerId: event.pointerId, moved: false,
+      };
+    });
+  }
+
+  function clearLabel() {
+    if (draft?.kind === "rename") draft.marker.element.classList.remove("selected");
+    draft = null;
+    preview.remove();
+    label.setCustomValidity("");
+    label.value = lastLabel;
+    saveLabel.textContent = "Add keypoint";
+    label.disabled = saveLabel.disabled = cancel.disabled = true;
+  }
+
+  function focusLabel() {
+    label.disabled = saveLabel.disabled = cancel.disabled = false;
+    label.focus({preventScroll: true});
+    label.select();
+  }
+
+  /** @param {Marker} marker */
+  function renameMarker(marker) {
+    clearLabel();
+    draft = {kind: "rename", marker};
+    marker.element.classList.add("selected");
+    label.value = marker.point.label;
+    saveLabel.textContent = "Save label";
+    focusLabel();
+  }
+
+  stage.addEventListener("click", (event) => {
+    const overMarker = event.target instanceof Element && event.target.matches(".marker");
+    if (event.target !== image && !(event.shiftKey && overMarker)) return;
+    const bounds = image.getBoundingClientRect();
+    if (draft?.kind !== "add") clearLabel();
+    const pixel = clampPixel(
+      Math.floor((event.clientX - bounds.left) * image.naturalWidth / bounds.width),
+      Math.floor((event.clientY - bounds.top) * image.naturalHeight / bounds.height),
+    );
+    draft = {kind: "add", pixel};
+    positionMarker(preview, pixel);
+    stage.append(preview);
+    focusLabel();
+  });
+
+  size.addEventListener("click", () => {
+    size.textContent = stage.classList.toggle("actual-size") ? "Fit image" : "Actual size";
+  });
+
+  function resizeMarkers() {
+    const fittedWidth = Math.min(viewport.clientWidth, image.naturalWidth);
+    if (!fittedWidth || stage.hidden) return;
+    const imageZoom = Math.max(1, image.getBoundingClientRect().width / fittedWidth);
+    const browserZoom = window.devicePixelRatio / initialPixelRatio * (window.visualViewport?.scale ?? 1);
+    const screenSize = Math.max(6, 16 / (imageZoom * Math.max(1, browserZoom)));
+    stage.style.setProperty("--marker-size", `${screenSize / browserZoom}px`);
+  }
+
+  const resizeObserver = new ResizeObserver(resizeMarkers);
+  resizeObserver.observe(viewport);
+  resizeObserver.observe(image);
+  window.addEventListener("resize", resizeMarkers);
+  window.visualViewport?.addEventListener("resize", resizeMarkers);
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = label.value.trim();
+    if (!draft) return;
+    if (!name) {
+      label.setCustomValidity("Enter a label.");
+      label.reportValidity();
+      return;
+    }
+    if (draft.kind === "rename") {
+      draft.marker.point.label = name;
+      draft.marker.caption.textContent = name;
+    } else {
+      const point = {...draft.pixel, label: name};
+      keypoints.push(point);
+      addMarker(point);
+    }
+    lastLabel = name;
+    clearLabel();
+    queueSave();
+  });
+  label.addEventListener("input", () => label.setCustomValidity(""));
+  cancel.addEventListener("click", clearLabel);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && draft) clearLabel();
+  });
+
+  /** @param {PointerEvent} event @param {Drag} activeDrag @returns {boolean} */
+  function movedPointer(event, activeDrag) {
+    return Math.hypot(event.clientX - activeDrag.clientX, event.clientY - activeDrag.clientY) >= 1;
+  }
+
+  /** @param {PointerEvent} event @param {Drag} activeDrag @returns {Pixel} */
+  function dragPixel(event, activeDrag) {
+    const bounds = image.getBoundingClientRect();
+    return clampPixel(
+      activeDrag.start.x + Math.round((event.clientX - activeDrag.clientX) * image.naturalWidth / bounds.width),
+      activeDrag.start.y + Math.round((event.clientY - activeDrag.clientY) * image.naturalHeight / bounds.height),
+    );
+  }
+
+  stage.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag.moved ||= movedPointer(event, drag);
+    if (drag.moved) positionMarker(drag.marker.element, dragPixel(event, drag));
+  });
+  stage.addEventListener("pointerup", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const completed = drag;
+    drag = null;
+    if (!completed.moved && !movedPointer(event, completed)) {
+      renameMarker(completed.marker);
+      return;
+    }
+    const {point, element} = completed.marker;
+    const pixel = dragPixel(event, completed);
+    const changed = pixel.x !== point.x || pixel.y !== point.y;
+    Object.assign(point, pixel);
+    positionMarker(element, pixel);
+    if (changed) queueSave();
+  });
+  stage.addEventListener("lostpointercapture", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    positionMarker(drag.marker.element, drag.start);
+    drag = null;
+  });
+
+  function queueSave() {
+    saveNeeded = true;
+    void save();
+  }
+
+  async function save() {
+    if (saving) return;
+    saving = true;
+    retry.hidden = true;
+    status.textContent = "Saving…";
+    try {
+      while (saveNeeded) {
+        saveNeeded = false;
+        const response = await fetch("/annotations", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(keypoints),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      }
+      status.textContent = `Saved ${keypoints.length} to ${outputName}`;
+    } catch (error) {
+      saveNeeded = true;
+      status.textContent = `Could not save to ${outputName}. Check the terminal, then retry.`;
+      retry.hidden = false;
+    } finally {
+      saving = false;
+    }
+  }
+
+  retry.addEventListener("click", save);
+  window.addEventListener("beforeunload", (event) => {
+    if (saving || saveNeeded) event.preventDefault();
+  });
+
+  async function load() {
+    const [response] = await Promise.all([fetch("/annotations"), image.decode()]);
+    if (!response.ok) throw new Error("Could not load annotations. Check the terminal.");
+    /** @type {AnnotationState} */
+    const state = await response.json();
+    if (state.keypoints.some(({x, y}) => x >= image.naturalWidth || y >= image.naturalHeight)) {
+      throw new Error("A saved keypoint is outside the image.");
+    }
+    outputName = state.output;
+    document.querySelector("#title").textContent = state.image;
+    keypoints.push(...state.keypoints);
+    keypoints.forEach(addMarker);
+    lastLabel = keypoints.at(-1)?.label ?? "";
+    clearLabel();
+    stage.hidden = false;
+    size.disabled = false;
+    status.textContent = `${keypoints.length} keypoints · Autosaves to ${outputName}`;
+  }
+
+  load().catch((error) => { status.textContent = error.message || "Could not open the image."; });
+</script>

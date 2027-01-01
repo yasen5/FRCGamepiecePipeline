@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import cv2
@@ -11,10 +12,13 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
-from .camera import CAMERA_FAR, CAMERA_NEAR, camera_pose, inspection_pose, piece_transform, projection
+from .camera import CAMERA_FAR, CAMERA_NEAR, camera_pose, piece_transform, projection
+from .camera_effects import apply_camera_effects
 from .field import FieldConfig
+from .field_textures import apply_field_textures
 from .model import GamepiecePlacement, Scene, SurfaceMaterial, Vec3, scene_json, stock_gamepiece_paths
-from .paths import RUNTIME_DIR
+from .paths import GENERATED_ASSETS_DIR
+from .robots import bumper_path, model_path
 
 
 class Renderer:
@@ -22,7 +26,6 @@ class Renderer:
         # SAPIEN/pybind handles stay within this adapter, never serialized or used as domain data.
         import sapien
         self.api: Any = sapien
-        # 3.0.3 renders offscreen without constructing a Viewer or window.
         self.scene: Any = None
         self.signature = ''
         self.piece_poses: tuple[tuple[Vec3, Vec3], ...] = ()
@@ -44,7 +47,7 @@ class Renderer:
             piece.rotation = (0, 0, 0)
             piece.keypoints = []
         signature = static.model_dump_json(exclude={'robot_xy_heading', 'calibration', 'distortion',
-                                                  'inspect_target', 'inspect_yaw', 'inspect_pitch', 'inspect_distance', 'render_settings'})
+                                                  'render_settings', 'camera_effects_seed', 'camera_effects'})
         if signature == self.signature:
             return
         self.scene = self.api.Scene()
@@ -55,9 +58,9 @@ class Renderer:
         field_pose = config.world_transform()
         # Remove staged objects by GLB node name while preserving scene hierarchy/materials.
         import hashlib
-        cache = RUNTIME_DIR / ('field-' + hashlib.sha256(
+        cache = GENERATED_ASSETS_DIR / ('field-' + hashlib.sha256(
             (root / 'model.glb').read_bytes() + (root / 'config.json').read_bytes()
-            + b'matte-carpet-and-gamepieces-v2').hexdigest()[:16] + '.glb')
+            + f'gray-carpet-v2:{state.field_appearance}'.encode()).hexdigest()[:16] + '.glb')
         if not cache.exists():
             import trimesh
             from trimesh.visual.material import PBRMaterial
@@ -66,7 +69,7 @@ class Renderer:
             model = trimesh.load_scene(str(root / 'model.glb'))
             for node in config.staged_nodes(list(model.graph.nodes_geometry)):
                 model.graph.transforms.remove_node(node)
-            matte_meshes = {'Carpet (FE-2023-01)', 'Traffic Cone v2', 'Cube v3'}
+            matte_meshes = {'Traffic Cone v2', 'Cube v3'}
             for name, mesh in model.geometry.items():
                 # Trimesh appends numeric suffixes to duplicate mesh names.
                 base, _, suffix = name.rpartition('_')
@@ -80,14 +83,23 @@ class Renderer:
                     material.roughnessFactor = 1.0
                     material.metallicRoughnessTexture = None
                     visual.material = material
+            apply_field_textures(model, config, state.field_appearance)
             cache.parent.mkdir(parents=True, exist_ok=True)
-            model.export(str(cache))
+            with TemporaryDirectory(dir=cache.parent) as temporary:
+                pending = Path(temporary) / cache.name
+                model.export(str(pending))
+                pending.replace(cache)
         self.add_mesh(cache, field_pose, 1, None)
         for piece, matte in zip(state.pieces, matte_pieces):
             path = Path(piece.path)
             self.add_mesh(path, piece_transform(piece.position, piece.rotation, piece.import_rotation), piece.scale,
                           piece.color if path.suffix.lower() == '.stl' else None, matte=matte,
                           surface=piece.material)
+        for robot in state.other_robots:
+            x, y, heading = robot.pose
+            pose = piece_transform((x, y, 0), (0, 0, heading), (90, 0, 0))
+            self.add_mesh(model_path(robot.model), pose, 1, None)
+            self.add_mesh(bumper_path(robot), pose, 1, None)
         self.scene.set_ambient_light(state.ambient)
         for light in state.lights:
             if light.kind != 'point' and np.linalg.norm(light.direction) < 1e-8:
@@ -161,7 +173,7 @@ class Renderer:
         camera.near, camera.far = CAMERA_NEAR, CAMERA_FAR
         return camera
 
-    def render(self, state: Scene, preview: bool = False, inspection: bool = False) -> NDArray[np.uint8]:
+    def render(self, state: Scene) -> NDArray[np.uint8]:
         self.api.render.set_ray_tracing_samples_per_pixel(state.render_settings.samples_per_pixel)
         self.api.render.set_ray_tracing_path_depth(state.render_settings.path_depth)
         self.api.render.set_ray_tracing_denoiser('none')
@@ -172,15 +184,10 @@ class Renderer:
                 if pose != previous:
                     actor.set_pose(self.api.Pose(piece_transform(*pose, piece.import_rotation)))
             self.piece_poses = poses
-        if inspection:
-            from .camera import Projection
-            p = Projection(960, 540, 700, 700, 480, 270)
-            pose = inspection_pose(state)
-        else:
-            if state.calibration is None:
-                raise ValueError('Load a combined camera JSON to render the robot camera')
-            p = projection(state.calibration.model_dump_json(), preview, state.distortion)
-            pose = camera_pose(state)
+        if state.calibration is None:
+            raise ValueError('Load a combined camera JSON to render the robot camera')
+        p = projection(state.calibration.model_dump_json(), state.distortion)
+        pose = camera_pose(state)
         if self.camera_size != (p.width, p.height):
             if self.camera is not None:
                 self.scene.remove_camera(self.camera)
@@ -193,8 +200,8 @@ class Renderer:
         frame = np.asarray(self.camera.get_picture('Color'))[..., :3]
         rgb = (np.clip(frame, 0, 1)*255).astype(np.uint8)
         if p.map_x is not None and p.map_y is not None:
-            rgb = cv2.remap(rgb, p.map_x, p.map_y, cv2.INTER_LINEAR)
-        return np.asarray(rgb, dtype=np.uint8)
+            rgb = np.asarray(cv2.remap(rgb, p.map_x, p.map_y, cv2.INTER_LINEAR), dtype=np.uint8)
+        return apply_camera_effects(rgb, state.camera_effects, state.camera_effects_seed)
 
 
 class RenderService:
@@ -203,37 +210,10 @@ class RenderService:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='sapien')
         self.renderer: Renderer | None = None
 
-    def render(self, state: Scene, preview: bool = False, inspection: bool = False) -> NDArray[np.uint8]:
+    def render(self, state: Scene) -> NDArray[np.uint8]:
         if self.renderer is None:
             self.renderer = Renderer()
-        return self.renderer.render(state, preview, inspection)
-
-    def field_map(self, state: Scene, width: int, height: int) -> NDArray[np.uint8]:
-        if self.renderer is None:
-            self.renderer = Renderer()
-        renderer = self.renderer
-        background = state.model_copy(deep=True)
-        background.pieces = []
-        from .model import Light
-        background.lights = [Light()]
-        background.ambient = (.3, .3, .3)
-        renderer.rebuild(background)
-        config = FieldConfig.model_validate_json((Path(state.field_dir)/'config.json').read_text())
-        w, h = config.size_m
-        camera = renderer.add_camera('field-map', width, height, 'default')
-        try:
-            camera.set_orthographic_parameters(.02, 100, -w/2, w/2, -h/2, h/2)
-            # Camera forward is -world Z, camera left is -world X, camera up is +world Y.
-            pose = np.eye(4)
-            pose[:3, :3] = np.array([[0, -1, 0], [0, 0, 1], [-1, 0, 0]])
-            pose[:3, 3] = (w/2, h/2, 20)
-            camera.entity.set_pose(renderer.api.Pose(pose))
-            renderer.scene.update_render()
-            camera.take_picture()
-            rgb = np.asarray(camera.get_picture('Color'))[..., :3]
-            return (np.clip(rgb, 0, 1)*255).astype(np.uint8)
-        finally:
-            renderer.scene.remove_camera(camera)
+        return self.renderer.render(state)
 
     def export(self, state: Scene, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)

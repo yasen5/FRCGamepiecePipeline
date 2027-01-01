@@ -1,0 +1,32 @@
+# Every gamepiece asset: its GLB model and canonical landmarks, loaded by default by `generate`.
+# model: path to the GLB, relative to the simulation_renderer directory. The cube mesh is the field's
+#   model_1.glb; only its filename is used when a scene or test points `field_dir` somewhere else.
+# keypoints: asset-local landmarks in meters, after mesh node transforms and before the scene's scale,
+#   import rotation, or field pose.
+# cone: `top` is the center of the chopped tip; each rounded base corner is represented by a mesh point.
+# cube: the 8 corners.
+# coral: the centers of the pipe's two end circles on its axis (upright: bottom and top).
+cone:
+  model: assets/2023ChargedUpConeChopped.glb
+  keypoints:
+    - {name: top, position: [0, 0, -0.31273749]}
+    - {name: corner, position: [0.0984622, 0.0980155, 0.0127]}
+    - {name: corner, position: [0.0984622, -0.0980155, 0.0127]}
+    - {name: corner, position: [-0.0984622, -0.0980155, 0.0127]}
+    - {name: corner, position: [-0.0984622, 0.0980155, 0.0127]}
+cube:
+  model: assets/field/model_1.glb
+  keypoints:
+    - {name: corner, position: [-0.09181478, -0.08889998, -0.09123633]}
+    - {name: corner, position: [-0.09123633, -0.08889998, 0.09181478]}
+    - {name: corner, position: [-0.09181478, 0.08889998, -0.09123633]}
+    - {name: corner, position: [-0.09123633, 0.08889998, 0.09181478]}
+    - {name: corner, position: [0.09123633, -0.08889998, -0.09181478]}
+    - {name: corner, position: [0.09181478, -0.08889998, 0.09123633]}
+    - {name: corner, position: [0.09123633, 0.08889998, -0.09181478]}
+    - {name: corner, position: [0.09181478, 0.08889998, 0.09123633]}
+coral:
+  model: assets/2025ReefscapeCoral.glb
+  keypoints:
+    - {name: end, position: [0, 0, 0]}
+    - {name: end, position: [0.30162501, 0, 0]}
